@@ -1,0 +1,47 @@
+# --- Локальные настройки и секреты (не коммитить) ---
+.vscode/sftp.json
+data/gmail_oauth.json
+data/refresh_token.txt
+data/shoutcast_admin.txt
+data/smtp.json
+data/log_base.txt
+data/playlists/tokens.txt
+data/mail_debug.log
+data/mail_images/
+
+# --- Данные, которые генерирует сервер ---
+data/geo_*.txt
+data/listeners_15s.txt
+data/mesage.db
+data/weather_cache.txt
+data/live_counter.txt
+data/*.lock
+data/*.stamp
+data/*.status
+data/*.admin_lock
+data/*.tmp_*
+
+# --- Мусор ОС и редакторов ---
+Thumbs.db
+Desktop.ini
+*.tmp
+*.bak
+*.swp
+
+# --- Тяжёлые legacy-данные (старый сайт): код OLD/ остаётся, медиа и логи — нет ---
+OLD/log/
+OLD/sam/
+OLD/pic/
+OLD/img/
+OLD/mp3_lradio/
+OLD/Android/
+
+# --- Legacy-копии с секретами и персональными данными ---
+OLD/data/gmail_oauth.json
+OLD/data/refresh_token.txt
+OLD/data/log_base*.txt
+OLD/data/playlists/tokens.txt
+OLD/chat/log_base.txt
+OLD/comment/log_base.txt
+OLD/comment_news/log_base.txt
+

@@ -1,0 +1,24 @@
+User-agent: *
+Disallow: /admin_stats.php
+Disallow: /admin_tools.php
+Disallow: /cleanup_legacy.php
+Disallow: /get_password_gmailapi.php
+Disallow: /get_password_secure.php
+Disallow: /listeners_sampler.php
+Disallow: /listeners_status.php
+Disallow: /profile.php
+Disallow: /register.php
+Disallow: /contact.php
+Disallow: /comments_api.php
+Disallow: /gif_search.php
+Disallow: /geo_api.php
+Disallow: /listeners_live.php
+Disallow: /weather_api.php
+Disallow: /geo_sampler.php
+Disallow: /guest_dj_submit.php
+Disallow: /data/
+Disallow: /inc/
+Disallow: /OLD/
+Disallow: /admin/
+
+Sitemap: https://www.lradio.in/sitemap.php

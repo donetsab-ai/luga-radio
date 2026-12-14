@@ -1,0 +1,9 @@
+<FilesMatch "^(gmail_oauth\.json|smtp\.json|refresh_token\.txt|gmail_api_debug\.log|mail_debug\.log|contact_rate\.txt|account_aliases\.txt|account_rename\.lock|default_playlist_names\.txt(?:\..*)?|geo_cache\.txt|geo_current\.txt|geo_hours\.txt|geo_pending\.txt|geo_status\.txt|geo_sampler\.stamp|geo_sampler\.lock|shoutcast_admin\.txt|live_counter\.txt|weather_cache\.txt|rate_[a-f0-9]{32}|[a-f0-9]{32}\.json)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>

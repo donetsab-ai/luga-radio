@@ -1,0 +1,68 @@
+/* LAYOUT STYLE */
+
+
+a {
+	-moz-transition:color 0.3s ease-out;
+	-webkit-transition:color 0.3s ease-out;
+	-o-transition:color 0.3s ease-out;
+	-ms-transition:color 0.3s ease-out;
+	transition:color 0.3s ease-out;
+}
+
+h1 {
+	font-size:60px;
+	font-weight:60;
+	padding-top: 0px;	
+	margin: 0;
+	text-align:center;
+	color:#333;
+	text-shadow:1px 1px 5px rgba(0,0,0,0.2);
+}
+
+h1 small{
+	font-size:12px;
+	text-transform:uppercase; 
+	letter-spacing: 0.2em;
+	line-height: 40px;
+	display: block;
+}
+
+h1 span{
+	font-size:18px;
+	font-weight:200;
+	font-style:italic;
+	text-transform:uppercase; 
+	line-height:10px;
+	letter-spacing: 0.2em; 
+	display: block;
+}
+
+h1 a {
+	text-decoration:none; 
+	color:#00c6ff;
+	font-style:italic;
+}
+
+.top {
+	background:#222;
+	height:30px;
+	line-height:30px;
+	width:100%;
+	box-shadow:0 1px 2px rgba(0,0,0,0.6);
+	margin-bottom:20px;
+}
+.top_content {
+	width:680px;
+	text-align:center;
+	font-size:12px;
+	margin:0 auto;
+	text-transform:uppercase;	
+}
+.top_content a {
+	color:#aaa;
+	text-decoration:none;
+}
+.top_content a:hover {
+	color:#fff;
+}
+

@@ -1,0 +1,13 @@
+<?
+$tracks_base="data/base.txt";
+$tracks_file="data/main.txt";
+$tracks_file_sort="../../data/main.txt";
+$shows_file="data/air_base.txt";
+$users_base="data/log_base.txt";
+$news_base="data/news.txt";
+$chat_base="data/mesage.db";
+$comment_base="data/comment.db";
+$comment_base_news="data/comment_news.db";
+$peak_base="data/peak.txt";
+$zakaz_base="data/zakaz.txt";
+?>
