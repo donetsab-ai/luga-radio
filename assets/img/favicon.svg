@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="LUGA RADIO">
+  <title>LUGA RADIO</title>
+  <defs>
+    <linearGradient id="tile" x1="4" y1="0" x2="60" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2c0907"/>
+      <stop offset="1" stop-color="#7e0e09"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="34" cy="30" r="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff8a2b" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#ff8a2b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="body" x1="32" y1="26" x2="32" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff4ec"/>
+      <stop offset="1" stop-color="#f2c2ac"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#tile)"/>
+  <rect width="64" height="64" rx="15" fill="url(#glow)"/>
+  <rect x="1.25" y="1.25" width="61.5" height="61.5" rx="13.9" fill="none" stroke="#ffffff" stroke-opacity=".09" stroke-width="1.5"/>
+  <path d="M45.6 24.4 54.4 9.2" fill="none" stroke="#ffe6d6" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="55.2" cy="8.2" r="4.6" fill="#ff9a2e"/>
+  <rect x="10" y="26" width="44" height="28" rx="9" fill="url(#body)"/>
+  <rect x="17" y="34" width="4" height="12" rx="2" fill="#b02a20"/>
+  <rect x="24" y="34" width="4" height="12" rx="2" fill="#b02a20"/>
+  <circle cx="40.5" cy="40" r="9" fill="#ff8a1f"/>
+  <circle cx="40.5" cy="40" r="3.6" fill="#5e110c"/>
+</svg>

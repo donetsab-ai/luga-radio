@@ -24,7 +24,10 @@ function h($value)
     <meta property="og:url" content="https://www.lradio.in/privacy.php">
     <meta property="og:image" content="https://www.lradio.in/assets/img/mainlogo_m.png">
     <meta name="twitter:card" content="summary">
-    <link rel="icon" href="assets/img/mainlogo_m.png" type="image/png">
+    <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+    <link rel="icon" href="assets/img/favicon-32.png" type="image/png" sizes="32x32">
+    <link rel="icon" href="assets/img/favicon-16.png" type="image/png" sizes="16x16">
+    <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png" sizes="180x180">
     <link rel="stylesheet" href="assets/css/site.css?v=20261030-2348">
 </head>
 <body data-page="privacy">

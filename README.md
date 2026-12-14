@@ -47,6 +47,18 @@ php -S localhost:8000 -t .
 `data/playlists/tokens.txt`, `.vscode/sftp.json`, а также тяжёлые медиа старого сайта
 (`OLD/log/`, `OLD/sam/`, `OLD/pic/`, `OLD/img/`, `OLD/mp3_lradio/`, `OLD/Android/`).
 
+## Иконки сайта
+
+- `assets/img/favicon.svg` — векторный фавикон (Chrome, Firefox, Edge, Safari 17+)
+- `assets/img/favicon-16.png`, `favicon-32.png`, `favicon-48.png` — PNG-фавиконы для старых браузеров
+- `assets/img/apple-touch-icon.png` (180×180, без прозрачности) — иконка на домашнем экране iOS
+- `assets/img/icon-192.png`, `icon-512.png`, `icon-maskable-512.png` — PWA / Android
+- `site.webmanifest` — манифест приложения (standalone, `theme_color #9d0101`)
+
+Ссылки на иконки подключены в `index.php`, `privacy.php`, `account_removal.php`,
+`listeners_status.php`, `social_share.php`. PNG-версии пересобираются скриптом
+`tools/make-icons.ps1` (PowerShell + System.Drawing), SVG — исходник вручную.
+
 ## Крон
 
 ```

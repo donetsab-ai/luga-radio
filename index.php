@@ -186,7 +186,11 @@ function h($value)
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#9d0101">
     <?php echo lr_render_head($seo); ?>
-    <link rel="icon" href="assets/img/mainlogo_m.png" type="image/png">
+    <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+    <link rel="icon" href="assets/img/favicon-32.png" type="image/png" sizes="32x32">
+    <link rel="icon" href="assets/img/favicon-16.png" type="image/png" sizes="16x16">
+    <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png" sizes="180x180">
+    <link rel="manifest" href="site.webmanifest">
     <link rel="stylesheet" href="assets/css/site.css?v=20261213-mixlikes1">
     <?php // Applies the current day/night factor before the first paint, so opening the site in
           // the evening starts dark instead of fading in for 30 seconds. ?>

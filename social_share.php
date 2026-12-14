@@ -232,6 +232,8 @@ if ($method === 'GET') {
         '<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="' . $title . '">' .
         '<meta name="twitter:description" content="' . $description . '"><meta name="twitter:image" content="' . social_share_escape($imageUrl) . '">' .
         '<meta name="twitter:image:alt" content="' . $title . '">' .
+        '<link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">' .
+        '<link rel="icon" href="assets/img/favicon-32.png" type="image/png" sizes="32x32">' .
         '</head><body><main><img src="' . social_share_escape($imageUrl) . '" alt="' . $title . '" style="display:block;width:min(100%,1200px);height:auto">' .
         '<p><a href="' . $trackUrl . '">Listen to ' . $title . ' on LUGA RADIO</a></p></main></body></html>';
     exit;

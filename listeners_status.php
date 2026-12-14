@@ -186,6 +186,9 @@ if (!$partial) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LUGA RADIO · Listeners status</title>
+<link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/img/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png" sizes="180x180">
 <style>
 body{margin:0;min-height:100vh;color:#fff;font:14px/1.45 system-ui,Segoe UI,Arial,sans-serif;padding:16px;background:radial-gradient(ellipse at 16% 12%,rgba(249,117,25,.24),transparent 32%),radial-gradient(ellipse at 84% 20%,rgba(188,0,0,.28),transparent 38%),linear-gradient(145deg,#a51a1a 0%,#841616 38%,#5b1010 72%,#3b0b0b 100%);background-attachment:fixed}
 .wrap{max-width:1040px;margin:0 auto}
