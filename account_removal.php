@@ -19,7 +19,7 @@ $escapedRoot = htmlspecialchars($siteRoot, ENT_QUOTES, 'UTF-8');
     <link rel="icon" href="<?php echo $escapedRoot; ?>assets/img/favicon-32.png" type="image/png" sizes="32x32">
     <link rel="icon" href="<?php echo $escapedRoot; ?>assets/img/favicon-16.png" type="image/png" sizes="16x16">
     <link rel="apple-touch-icon" href="<?php echo $escapedRoot; ?>assets/img/apple-touch-icon.png" sizes="180x180">
-    <link rel="stylesheet" href="<?php echo $escapedRoot; ?>assets/css/site.css?v=20261213-ambient1">
+    <link rel="stylesheet" href="<?php echo $escapedRoot; ?>assets/css/site.css?v=20261105-account-delete-1">
 </head>
 <body data-site-root="<?php echo $escapedRoot; ?>">
     <main class="account-delete-standalone">
