@@ -191,7 +191,7 @@ function h($value)
     <link rel="icon" href="assets/img/favicon-16.png" type="image/png" sizes="16x16">
     <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png" sizes="180x180">
     <link rel="manifest" href="site.webmanifest">
-    <link rel="stylesheet" href="assets/css/site.css?v=20261213-mixlikes1">
+    <link rel="stylesheet" href="assets/css/site.css?v=20261213-ambient1">
     <?php // Applies the current day/night factor before the first paint, so opening the site in
           // the evening starts dark instead of fading in for 30 seconds. ?>
     <script>
@@ -680,7 +680,7 @@ function h($value)
             pageNames: <?php echo json_encode($pages); ?>
         };
     </script>
-    <script src="assets/js/ambient.js?v=20261212-season3"></script>
+    <script src="assets/js/ambient.js?v=20261213-ambient1"></script>
     <script src="assets/js/player.js?v=20261212-eqfix4"></script>
     <script src="assets/js/app.js?v=20261213-mixlikes1"></script>
 </body>

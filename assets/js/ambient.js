@@ -6,7 +6,9 @@
 
     var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     var KINDS = { winter: 'snow', spring: 'petal', summer: 'fly', autumn: 'leaf' };
-    var COUNTS = { snow: 16, petal: 11, fly: 9, leaf: 13 };
+    var COUNTS = { snow: 26, petal: 12, fly: 10, leaf: 14 };
+    // Snow is fine and light; the other seasons keep slightly larger shapes.
+    var SIZES = { snow: [2.2, 5.2], petal: [4.5, 7.5], fly: [3, 5.5], leaf: [4.5, 8.5] };
 
     function monthSeason() {
         var month = new Date().getMonth() + 1;
@@ -37,15 +39,28 @@
         }
         for (var i = 0; i < count; i++) {
             var particle = document.createElement('i');
+            var size = SIZES[kind] || SIZES.snow;
             particle.className = 'sp sp-' + kind;
             particle.style.left = (Math.random() * 100).toFixed(2) + '%';
             particle.style.animationDelay = '-' + (Math.random() * 16).toFixed(2) + 's';
             particle.style.animationDuration = ((reduced ? 30 : 17) + Math.random() * 15).toFixed(1) + 's';
-            particle.style.setProperty('--sp-size', (5 + Math.random() * 7).toFixed(1) + 'px');
+            particle.style.setProperty('--sp-size', (size[0] + Math.random() * (size[1] - size[0])).toFixed(1) + 'px');
             particle.style.setProperty('--sp-drift', (Math.random() * 70 - 35).toFixed(0) + 'px');
             layer.appendChild(particle);
         }
         document.body.appendChild(layer);
+    }
+
+    // Particles start right below the player: nothing drifts over the header menu or the player,
+    // and the layer (z-index 0) keeps them behind every page block.
+    function applySeasonTop() {
+        var player = document.querySelector('.player-panel');
+        var top = 0;
+        if (player && player.getBoundingClientRect) {
+            var rect = player.getBoundingClientRect();
+            top = Math.max(0, Math.round(rect.bottom + (window.pageYOffset || 0)));
+        }
+        document.documentElement.style.setProperty('--season-top', top + 'px');
     }
 
     // 0 = full day, 1 = full night. The value is interpolated through the dawn and
@@ -78,5 +93,11 @@
 
     applyNight();
     buildSeason();
+    applySeasonTop();
+    window.addEventListener('resize', applySeasonTop);
+    window.addEventListener('orientationchange', function () {
+        window.setTimeout(applySeasonTop, 120);
+    });
+    window.setTimeout(applySeasonTop, 400);
     window.setInterval(applyNight, 30000);
 }());

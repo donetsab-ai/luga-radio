@@ -28,7 +28,7 @@ function h($value)
     <link rel="icon" href="assets/img/favicon-32.png" type="image/png" sizes="32x32">
     <link rel="icon" href="assets/img/favicon-16.png" type="image/png" sizes="16x16">
     <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png" sizes="180x180">
-    <link rel="stylesheet" href="assets/css/site.css?v=20261030-2348">
+    <link rel="stylesheet" href="assets/css/site.css?v=20261213-ambient1">
 </head>
 <body data-page="privacy">
     <div class="ambient-effects" aria-hidden="true">
