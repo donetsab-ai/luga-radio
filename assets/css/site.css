@@ -10626,3 +10626,187 @@ a.track-page-link[aria-label] { display: block; flex: 0 0 auto; }
         justify-content: flex-start;
     }
 }
+
+/* ---- Track base uploads (admin): new tracks via the temporary folder ---- */
+.track-upload-card {
+    display: grid;
+    gap: 12px;
+    padding: 14px;
+    border: 1px solid rgba(255, 255, 255, .09);
+    border-radius: 12px;
+    background: rgba(255, 255, 255, .03);
+}
+
+.track-upload-pick {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.track-upload-file-name {
+    color: var(--color-text-muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.track-upload-progress {
+    height: 12px;
+    border: 1px solid rgba(255, 255, 255, .14);
+    border-radius: 999px;
+    background: rgba(25, 13, 16, .55);
+    overflow: hidden;
+}
+
+.track-upload-progress-bar {
+    height: 100%;
+    width: 0;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #9d0101, #f97519);
+    transition: width .15s ease;
+}
+
+.track-upload-list-section {
+    display: grid;
+    gap: 10px;
+    margin-top: 18px;
+}
+
+.track-upload-list {
+    display: grid;
+    gap: 10px;
+}
+
+.track-upload-row {
+    display: grid;
+    gap: 10px;
+    padding: 12px;
+    border: 1px solid rgba(255, 255, 255, .09);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, .035);
+}
+
+.track-upload-row-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.track-upload-row-select {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-text-muted);
+    font-size: 12px;
+}
+
+.track-upload-row-original {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.track-upload-row-head .admin-danger-button {
+    margin-left: auto;
+}
+
+.track-upload-audio {
+    width: 100%;
+    height: 36px;
+}
+
+.track-upload-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+}
+
+.track-upload-fields label {
+    display: grid;
+    gap: 6px;
+    color: var(--color-text-muted);
+    font-size: 12px;
+}
+
+.track-upload-fields input,
+.track-upload-fields select {
+    width: 100%;
+    padding: 9px 10px;
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, .14);
+    border-radius: 7px;
+    background: rgba(15, 17, 20, .8);
+}
+
+.track-upload-fields select option {
+    color: #fff;
+    background: #17191c;
+}
+
+.track-upload-path {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.track-upload-path code {
+    color: #ffb366;
+    font-size: 12px;
+}
+
+.track-upload-cover {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.track-upload-cover-thumb {
+    width: 56px;
+    height: 56px;
+    flex: 0 0 auto;
+    border: 1px solid rgba(255, 255, 255, .12);
+    border-radius: 8px;
+    background: rgba(0, 0, 0, .4);
+    overflow: hidden;
+}
+
+.track-upload-cover-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.track-upload-cover-caption {
+    color: var(--color-text-muted);
+    font-size: 12px;
+}
+
+.track-upload-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px dashed rgba(255, 255, 255, .12);
+}
+
+.track-upload-select-all-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-text-muted);
+    font-size: 12px;
+}
+
+.track-upload-row-status {
+    margin: 0;
+}
+
+@media (max-width: 620px) {
+    .track-upload-row-head .admin-danger-button {
+        margin-left: 0;
+    }
+}

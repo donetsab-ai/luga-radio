@@ -340,6 +340,16 @@ if ($method === 'GET' && $section === 'tracks') {
     ));
 }
 
+if ($method === 'GET' && $section === 'track_upload') {
+    require_once dirname(__FILE__) . '/inc/track_upload.php';
+    admin_tools_respond(200, array(
+        'ok' => true,
+        'genres' => tu_genres($documentRoot, $dataDirectory),
+        'default_genre' => tu_default_genre($documentRoot, $dataDirectory),
+        'uploads' => tu_list_uploads($documentRoot, $dataDirectory)
+    ));
+}
+
 if ($method === 'GET' && $section === 'covers') {
     require_once dirname(__FILE__) . '/inc/track_covers.php';
     $query = isset($_GET['q']) && is_string($_GET['q']) ? tc_key($_GET['q']) : '';
@@ -762,6 +772,159 @@ function admin_tools_save_square_jpeg($targetDirectory, $name, $size = 512, $cov
 }
 
 $uploadAction = isset($_GET['action']) ? $_GET['action'] : '';
+
+// Track base upload: the browser sends every MP3 in ~1 MB parts so PHP upload limits
+// (upload_max_filesize / post_max_size) do not block large files.
+// POST admin_tools.php?action=track_upload_chunk&token=<32hex>&index=<n>&chunks=<total>&filename=<name>
+if ($uploadAction === 'track_upload_chunk') {
+    require_once dirname(__FILE__) . '/inc/track_upload.php';
+    $tuToken = isset($_GET['token']) ? trim((string)$_GET['token']) : '';
+    if (!tu_valid_token($tuToken)) {
+        admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+    }
+    $tuIndex = isset($_GET['index']) ? (int)$_GET['index'] : -1;
+    $tuChunks = isset($_GET['chunks']) ? (int)$_GET['chunks'] : 0;
+    if ($tuIndex < 0 || $tuChunks < 1 || $tuIndex >= $tuChunks || $tuChunks > 5000) {
+        admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+    }
+    if (!isset($_FILES['chunk']) || (int)$_FILES['chunk']['error'] !== UPLOAD_ERR_OK ||
+            !is_uploaded_file($_FILES['chunk']['tmp_name'])) {
+        $tuChunkError = isset($_FILES['chunk']['error']) ? (int)$_FILES['chunk']['error'] : -1;
+        if ($tuChunkError === UPLOAD_ERR_INI_SIZE || $tuChunkError === UPLOAD_ERR_FORM_SIZE) {
+            admin_tools_respond(413, array('ok' => false, 'error' => 'file_too_large'));
+        }
+        admin_tools_respond(400, array('ok' => false, 'error' => 'upload_failed'));
+    }
+    if ((int)$_FILES['chunk']['size'] > 8388608) {
+        admin_tools_respond(413, array('ok' => false, 'error' => 'file_too_large'));
+    }
+    $tuDir = tu_uploads_dir($dataDirectory);
+    if (!is_dir($tuDir) && !@mkdir($tuDir, 0755, true)) {
+        admin_tools_respond(503, array('ok' => false, 'error' => 'storage_unavailable'));
+    }
+    if (!is_writable($tuDir)) {
+        admin_tools_respond(503, array('ok' => false, 'error' => 'storage_unavailable'));
+    }
+    $tuPart = tu_part_path($dataDirectory, $tuToken);
+    $tuIn = @fopen($_FILES['chunk']['tmp_name'], 'rb');
+    $tuOut = @fopen($tuPart, $tuIndex === 0 ? 'wb' : 'ab');
+    if (!$tuIn || !$tuOut || !flock($tuOut, LOCK_EX)) {
+        if ($tuIn) {
+            fclose($tuIn);
+        }
+        if ($tuOut) {
+            fclose($tuOut);
+        }
+        admin_tools_respond(503, array('ok' => false, 'error' => 'storage_unavailable'));
+    }
+    stream_copy_to_stream($tuIn, $tuOut);
+    fflush($tuOut);
+    flock($tuOut, LOCK_UN);
+    fclose($tuIn);
+    fclose($tuOut);
+    if ($tuIndex < $tuChunks - 1) {
+        admin_tools_respond(200, array('ok' => true, 'token' => $tuToken, 'received' => $tuIndex + 1, 'chunks' => $tuChunks));
+    }
+    $tuFinal = tu_upload_path($dataDirectory, $tuToken);
+    if (is_file($tuFinal)) {
+        @unlink($tuFinal);
+    }
+    if (!@rename($tuPart, $tuFinal)) {
+        $tuCopied = @copy($tuPart, $tuFinal);
+        @unlink($tuPart);
+        if (!$tuCopied) {
+            admin_tools_respond(503, array('ok' => false, 'error' => 'storage_unavailable'));
+        }
+    }
+    $tuSize = (int)@filesize($tuFinal);
+    if ($tuSize <= 0) {
+        @unlink($tuFinal);
+        admin_tools_respond(400, array('ok' => false, 'error' => 'empty_file'));
+    }
+    if ($tuSize > 524288000) {
+        @unlink($tuFinal);
+        admin_tools_respond(413, array('ok' => false, 'error' => 'file_too_large'));
+    }
+    $tuAnalysis = pu_analyze_mp3($tuFinal);
+    if (!$tuAnalysis['ok']) {
+        @unlink($tuFinal);
+        $tuStatus = 415;
+        if ($tuAnalysis['error'] === 'bitrate_too_low' || $tuAnalysis['error'] === 'empty_file') {
+            $tuStatus = 400;
+        }
+        admin_tools_respond($tuStatus, array(
+            'ok' => false,
+            'error' => $tuAnalysis['error'],
+            'bitrate' => (int)$tuAnalysis['bitrate']
+        ));
+    }
+    $tuOriginal = isset($_GET['filename']) ? tu_clean_text((string)$_GET['filename'], 200) : '';
+    $tuFields = tu_detect_fields($tuOriginal, tu_read_id3_texts($tuFinal));
+    $tuMeta = array(
+        'original' => $tuOriginal,
+        'bitrate' => (int)$tuAnalysis['bitrate'],
+        'duration' => (int)$tuAnalysis['duration'],
+        'size' => $tuSize,
+        'artist' => $tuFields['artist'],
+        'title' => $tuFields['title'],
+        'genre' => tu_default_genre($documentRoot, $dataDirectory),
+        'name' => tu_build_name($tuFields['artist'], $tuFields['title']),
+        'user' => $admin['username'],
+        'time' => time()
+    );
+    if (!tu_write_meta($dataDirectory, $tuToken, $tuMeta)) {
+        @unlink($tuFinal);
+        admin_tools_respond(503, array('ok' => false, 'error' => 'storage_unavailable'));
+    }
+    admin_tools_respond(200, array(
+        'ok' => true,
+        'token' => $tuToken,
+        'bitrate' => (int)$tuAnalysis['bitrate'],
+        'duration' => (int)$tuAnalysis['duration'],
+        'size' => $tuSize,
+        'filename' => $tuOriginal,
+        'upload' => tu_upload_entry($documentRoot, $dataDirectory, $tuToken, $tuMeta)
+    ));
+}
+
+// Cover for a pending (not yet confirmed) track upload (multipart field "avatar").
+if ($uploadAction === 'track_upload_cover') {
+    require_once dirname(__FILE__) . '/inc/track_upload.php';
+    $tuToken = isset($_GET['token']) ? trim((string)$_GET['token']) : '';
+    if (!tu_valid_token($tuToken)) {
+        admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+    }
+    $tuFields = array();
+    foreach (array('artist', 'title', 'genre') as $tuField) {
+        if (isset($_GET[$tuField]) && is_string($_GET[$tuField])) {
+            $tuFields[$tuField] = $_GET[$tuField];
+        }
+    }
+    if ($tuFields && tu_update_fields($documentRoot, $dataDirectory, $tuToken, $tuFields) === false) {
+        admin_tools_respond(404, array('ok' => false, 'error' => 'upload_not_found'));
+    }
+    if (!isset($_FILES['avatar']) || (int)$_FILES['avatar']['error'] !== UPLOAD_ERR_OK ||
+            !is_uploaded_file($_FILES['avatar']['tmp_name'])) {
+        admin_tools_respond(400, array('ok' => false, 'error' => 'upload_failed'));
+    }
+    $tuSaved = tu_save_cover_image($documentRoot, $dataDirectory, $tuToken,
+        $_FILES['avatar']['tmp_name'], (int)$_FILES['avatar']['size']);
+    if ($tuSaved !== true) {
+        $tuStatus = 503;
+        if ($tuSaved === 'upload_not_found') {
+            $tuStatus = 404;
+        } elseif ($tuSaved === 'invalid_image' || $tuSaved === 'invalid_name') {
+            $tuStatus = 400;
+        } elseif ($tuSaved === 'unsupported_image_format') {
+            $tuStatus = 415;
+        }
+        admin_tools_respond($tuStatus, array('ok' => false, 'error' => $tuSaved));
+    }
+    $tuMeta = tu_read_meta($dataDirectory, $tuToken);
+    $tuEntry = tu_upload_entry($documentRoot, $dataDirectory, $tuToken, $tuMeta ? $tuMeta : array());
+    admin_tools_respond(200, array('ok' => true, 'cover' => $tuEntry['cover'], 'upload' => $tuEntry));
+}
+
 if ($uploadAction === 'track_cover') {
     require_once dirname(__FILE__) . '/inc/track_covers.php';
     $coverTrack = isset($_GET['track']) && is_string($_GET['track']) ? $_GET['track'] : '';
@@ -1614,6 +1777,174 @@ if (strpos($action, 'gdj_') === 0) {
     $guestResult = gdj_admin_post($action, $input, $admin);
     if ($guestResult) {
         admin_tools_respond($guestResult[0], $guestResult[1]);
+    }
+}
+
+// ---- Track base upload: editing pending tracks, covers and publishing them ----
+if (strpos($action, 'track_upload_') === 0) {
+    require_once dirname(__FILE__) . '/inc/track_upload.php';
+    $tuToken = isset($input['token']) ? trim((string)$input['token']) : '';
+    $tuFields = array();
+    foreach (array('artist', 'title', 'genre') as $tuField) {
+        if (isset($input[$tuField]) && is_string($input[$tuField])) {
+            $tuFields[$tuField] = $input[$tuField];
+        }
+    }
+
+    // Saves the edited artist / title / style of one pending track.
+    if ($action === 'track_upload_save') {
+        if (!tu_valid_token($tuToken)) {
+            admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+        }
+        $tuMeta = tu_update_fields($documentRoot, $dataDirectory, $tuToken, $tuFields);
+        if ($tuMeta === false) {
+            admin_tools_respond(404, array('ok' => false, 'error' => 'upload_not_found'));
+        }
+        admin_tools_respond(200, array(
+            'ok' => true,
+            'upload' => tu_upload_entry($documentRoot, $dataDirectory, $tuToken, $tuMeta)
+        ));
+    }
+
+    // Searches the internet for a cover of the pending track (iTunes -> Deezer -> Cover Art Archive).
+    if ($action === 'track_upload_find_cover') {
+        if (!tu_valid_token($tuToken)) {
+            admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+        }
+        if ($tuFields && tu_update_fields($documentRoot, $dataDirectory, $tuToken, $tuFields) === false) {
+            admin_tools_respond(404, array('ok' => false, 'error' => 'upload_not_found'));
+        }
+        @set_time_limit(120);
+        $tuFound = tu_find_cover($documentRoot, $dataDirectory, $tuToken);
+        if ($tuFound === 'upload_not_found') {
+            admin_tools_respond(404, array('ok' => false, 'error' => 'upload_not_found'));
+        }
+        if ($tuFound === 'cover_not_found') {
+            admin_tools_respond(404, array('ok' => false, 'error' => 'cover_not_found'));
+        }
+        if ($tuFound !== true) {
+            admin_tools_respond(503, array('ok' => false, 'error' => $tuFound));
+        }
+        $tuMeta = tu_read_meta($dataDirectory, $tuToken);
+        $tuEntry = tu_upload_entry($documentRoot, $dataDirectory, $tuToken, $tuMeta ? $tuMeta : array());
+        admin_tools_respond(200, array('ok' => true, 'cover' => $tuEntry['cover'], 'upload' => $tuEntry));
+    }
+
+    // Drops the cover of a pending track again.
+    if ($action === 'track_upload_remove_cover') {
+        if (!tu_valid_token($tuToken)) {
+            admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+        }
+        $tuMeta = tu_read_meta($dataDirectory, $tuToken);
+        if (!$tuMeta) {
+            admin_tools_respond(404, array('ok' => false, 'error' => 'upload_not_found'));
+        }
+        if (isset($tuMeta['cover_key'])) {
+            tu_discard_cover($documentRoot, $dataDirectory, $tuMeta['cover_key']);
+            $tuMeta['cover_key'] = '';
+            tu_write_meta($dataDirectory, $tuToken, $tuMeta);
+        }
+        admin_tools_respond(200, array(
+            'ok' => true,
+            'upload' => tu_upload_entry($documentRoot, $dataDirectory, $tuToken, $tuMeta)
+        ));
+    }
+
+    // Deletes one uploaded file that was never added to the base.
+    if ($action === 'track_upload_delete_file') {
+        if (!tu_valid_token($tuToken)) {
+            admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+        }
+        $tuMeta = tu_read_meta($dataDirectory, $tuToken);
+        if ($tuMeta && isset($tuMeta['cover_key'])) {
+            tu_discard_cover($documentRoot, $dataDirectory, $tuMeta['cover_key']);
+        }
+        tu_delete_upload($dataDirectory, $tuToken);
+        admin_tools_respond(200, array('ok' => true));
+    }
+
+    // Publishes the selected uploads into mp3_lradio/main/base/<style>/ and data/base.txt.
+    if ($action === 'track_upload_confirm') {
+        $tuItems = array();
+        if (isset($input['items']) && is_array($input['items'])) {
+            foreach ($input['items'] as $tuItem) {
+                if (is_array($tuItem) && isset($tuItem['token'])) {
+                    $tuItems[] = $tuItem;
+                }
+            }
+        } elseif (isset($input['tokens']) && is_array($input['tokens'])) {
+            foreach ($input['tokens'] as $tuTokenItem) {
+                $tuItems[] = array('token' => $tuTokenItem);
+            }
+        }
+        if (!$tuItems || count($tuItems) > 100) {
+            admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+        }
+        $tuAdded = array();
+        $tuFailed = array();
+        foreach ($tuItems as $tuItem) {
+            $tuOneToken = isset($tuItem['token']) ? trim((string)$tuItem['token']) : '';
+            if (!tu_valid_token($tuOneToken)) {
+                $tuFailed[] = array('ok' => false, 'token' => $tuOneToken, 'error' => 'invalid_request');
+                continue;
+            }
+            $tuItemFields = array();
+            foreach (array('artist', 'title', 'genre') as $tuField) {
+                if (isset($tuItem[$tuField]) && is_string($tuItem[$tuField])) {
+                    $tuItemFields[$tuField] = $tuItem[$tuField];
+                }
+            }
+            if ($tuItemFields && tu_update_fields($documentRoot, $dataDirectory, $tuOneToken, $tuItemFields) === false) {
+                $tuFailed[] = array('ok' => false, 'token' => $tuOneToken, 'error' => 'upload_not_found');
+                continue;
+            }
+            $tuPublished = tu_publish_track($documentRoot, $dataDirectory, $tuOneToken);
+            if ($tuPublished['ok']) {
+                $tuAdded[] = $tuPublished;
+            } else {
+                $tuFailed[] = $tuPublished;
+            }
+        }
+        if ($tuAdded) {
+            $tuBaseFile = $dataDirectory . '/base.txt';
+            if (!is_file($tuBaseFile) || !is_readable($tuBaseFile) || !is_writable($tuBaseFile)) {
+                admin_tools_respond(503, array('ok' => false, 'error' => 'audio_catalog_unavailable'));
+            }
+            admin_tools_write_locked($tuBaseFile, function ($content) use ($tuAdded) {
+                $lines = preg_split("/\r\n|\n|\r/", $content);
+                $existing = array();
+                foreach ($lines as $line) {
+                    if ($line === '') {
+                        continue;
+                    }
+                    $fields = explode('|', $line);
+                    if (isset($fields[0]) && $fields[0] !== '') {
+                        $existing[preg_replace('/^\xEF\xBB\xBF/', '', trim($fields[0]))] = $line;
+                    }
+                }
+                foreach ($tuAdded as $entry) {
+                    $name = $entry['name'];
+                    $likes = 2;
+                    if (isset($existing[$name])) {
+                        $old = array_pad(explode('|', $existing[$name]), 5, '');
+                        if (trim($old[1]) !== '') {
+                            $likes = (int)$old[1];
+                        }
+                    }
+                    $existing[$name] = $name . '|' . $likes . '|' . time() . '|' . $entry['genre'] . '|';
+                }
+                return array(
+                    'content' => admin_tools_lines_content(array_values($existing)),
+                    'response' => array('ok' => true)
+                );
+            });
+        }
+        admin_tools_respond(200, array(
+            'ok' => true,
+            'added' => $tuAdded,
+            'failed' => $tuFailed,
+            'uploads' => tu_list_uploads($documentRoot, $dataDirectory)
+        ));
     }
 }
 

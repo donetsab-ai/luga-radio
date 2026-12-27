@@ -1133,6 +1133,7 @@
                 '<button class="user-pill is-admin" type="button" data-action="admin-open" data-admin-section="track_battles">Track Battles</button>' +
                 '<details class="user-pill-group"><summary class="user-pill is-admin">Audio Base ▾</summary><div class="user-pill-menu">' +
                 '<button type="button" data-action="admin-open" data-admin-section="tracks">Track base</button>' +
+                '<button type="button" data-action="admin-open" data-admin-section="track_upload">Upload tracks</button>' +
                 '<button type="button" data-action="admin-open" data-admin-section="track-scan">Update Base</button>' +
                 '<button type="button" data-action="admin-open" data-admin-section="covers">Track covers</button>' +
                 '<button type="button" data-action="admin-open" data-admin-section="cover_proposals">Cover proposals</button>' +
@@ -5696,6 +5697,11 @@
             return;
         }
 
+        if (section === 'track_upload') {
+            loadTrackUploadPanel(panel);
+            return;
+        }
+
         if (section === 'geo') {
             loadAdminGeo(panel);
             return;
@@ -9665,6 +9671,724 @@
         });
     }
 
+    // ---- Track base uploads: new MP3 files via the temporary folder data/track_uploads ----
+    var trackUploadState = { data: null, selected: {}, uploading: false };
+
+    function getTrackUploadErrorMessage(data, status) {
+        var code = data && data.error ? data.error : '';
+        if (code === 'not_mp3') {
+            return 'This file is not an MP3.';
+        }
+        if (code === 'bitrate_too_low') {
+            return 'The bitrate is too low' + (data && data.bitrate ? ' (' + data.bitrate + ' kbps)' : '') +
+                '. At least 128 kbps is required.';
+        }
+        if (code === 'file_too_large') {
+            return 'The file is too large (max 500 MB).';
+        }
+        if (code === 'empty_file') {
+            return 'The file is empty.';
+        }
+        if (code === 'cover_not_found') {
+            return 'No cover was found on the internet for this artist/title.';
+        }
+        if (code === 'upload_not_found' || code === 'file_missing') {
+            return 'This upload is no longer on the server. Reload the page.';
+        }
+        if (code === 'invalid_name') {
+            return 'Artist and title cannot both be empty.';
+        }
+        if (code === 'invalid_image' || code === 'unsupported_image_format' || code === 'upload_failed') {
+            return 'Use a JPEG, PNG or GIF image under 10 MB.';
+        }
+        if (code === 'storage_unavailable' || code === 'audio_catalog_unavailable') {
+            return 'The server storage is unavailable. Please try again a bit later.';
+        }
+        if (status === 0) {
+            return 'The server could not be reached. Check your connection and try again.';
+        }
+        return 'The request failed. Please try again.';
+    }
+
+    function loadTrackUploadPanel(panel) {
+        var requestId = adminSectionRequest;
+        requestJson('GET', rootUrl('admin_tools.php?section=track_upload'), null, getToken(), function (status, data) {
+            if (!isAdminSectionCurrent(panel, requestId)) {
+                return;
+            }
+            if (status < 200 || status >= 300 || !data || !data.ok) {
+                renderAdminPanelMessage(panel, getTrackUploadErrorMessage(data, status), true);
+                return;
+            }
+            trackUploadState.data = data;
+            renderTrackUploadPanel(panel);
+        });
+    }
+
+    function renderTrackUploadPanel(panel) {
+        panel.innerHTML = '<div class="section-heading"><div><p class="eyebrow">ADMINISTRATION</p><h2>Upload tracks</h2></div>' +
+            '<div class="battle-admin-heading-actions"><button class="secondary-button" type="button" data-action="admin-open" data-admin-section="tracks">Open track base</button></div></div>' +
+            '<p class="admin-cover-hint">Only MP3 files with a bitrate of 128 kbps or higher are accepted (up to 500 MB each). ' +
+            'Files are uploaded to the temporary folder <code>data/track_uploads</code> in small parts and are moved to ' +
+            '<code>mp3_lradio/main/base/&lt;style&gt;/</code> only after you confirm them.</p>' +
+            '<section class="track-upload-card"><div class="track-upload-pick">' +
+            '<label class="secondary-button admin-avatar-label track-upload-file-label">Choose MP3 files' +
+            '<input type="file" class="track-upload-file" accept="audio/mpeg,.mp3" multiple hidden></label>' +
+            '<span class="track-upload-file-name"></span></div>' +
+            '<div class="track-upload-progress" hidden><div class="track-upload-progress-bar"></div></div>' +
+            '<p class="form-status track-upload-status" role="status"></p></section>' +
+            '<section class="track-upload-list-section"><div class="section-heading"><div><p class="eyebrow">UPLOADED</p>' +
+            '<h3>Uploaded tracks</h3></div><span class="analytics-footnote track-upload-count"></span></div>' +
+            '<p class="admin-cover-hint">Listen to each file, fix the artist, title and style, choose a cover, then confirm the tracks ' +
+            'you want to add to the base. Confirmed tracks get ID3 tags: Title, Artist, Year, Publisher = Lugaradio, URL = www.lradio.in.</p>' +
+            '<div class="track-upload-list"></div>' +
+            '<div class="track-upload-actions">' +
+            '<label class="track-upload-select-all-label"><input type="checkbox" class="track-upload-select-all"> Select all</label>' +
+            '<button class="primary-button track-upload-confirm" type="button" disabled>Confirm selected</button>' +
+            '<button class="admin-danger-button track-upload-discard-all" type="button">Delete all files</button>' +
+            '</div><p class="form-status track-upload-confirm-status" role="status"></p></section>';
+        bindTrackUploadPanel(panel);
+        renderTrackUploadList(panel);
+    }
+
+    function trackUploadRowMarkup(item, genres) {
+        var options = '';
+        var list = (genres || []).slice(0);
+        if (item.genre && list.indexOf(item.genre) === -1) {
+            list.push(item.genre);
+        }
+        for (var g = 0; g < list.length; g++) {
+            options += '<option value="' + escapeHtml(list[g]) + '"' + (list[g] === item.genre ? ' selected' : '') + '>' +
+                escapeHtml(list[g]) + '</option>';
+        }
+        var coverUrl = item.cover ? legacyUrl(item.cover) : '';
+        return '<article class="track-upload-row" data-token="' + escapeHtml(item.token) + '">' +
+            '<div class="track-upload-row-head">' +
+            '<label class="track-upload-row-select"><input type="checkbox" class="track-upload-check"' +
+            (trackUploadState.selected[item.token] ? ' checked' : '') + '> select</label>' +
+            '<strong class="track-upload-row-original" title="' + escapeHtml(item.original || '') + '">' +
+            escapeHtml(item.original || item.name) + '</strong>' +
+            '<span class="analytics-footnote">' + (parseInt(item.bitrate, 10) || 0) + ' kbps' +
+            (item.duration ? ' · ' + formatMixDuration(item.duration) : '') + '</span>' +
+            '<button class="admin-danger-button track-upload-delete" type="button">Delete file</button></div>' +
+            '<audio class="track-upload-audio" controls preload="none" src="' + escapeHtml(legacyUrl(item.audio)) + '"></audio>' +
+            '<div class="track-upload-fields">' +
+            '<label>Artist<input class="track-upload-artist" type="text" maxlength="120" value="' + escapeHtml(item.artist) + '"></label>' +
+            '<label>Title<input class="track-upload-title" type="text" maxlength="160" value="' + escapeHtml(item.title) + '"></label>' +
+            '<label>Style<select class="track-upload-genre">' + options + '</select></label></div>' +
+            '<p class="track-upload-path">Saved to: <code class="track-upload-name">mp3_lradio/main/base/' +
+            escapeHtml(item.genre) + '/' + escapeHtml(item.name) + '</code></p>' +
+            '<div class="track-upload-cover">' +
+            '<span class="track-upload-cover-thumb"' + (coverUrl ? '' : ' hidden') + '><img' +
+            (coverUrl ? ' src="' + escapeHtml(coverUrl) + '"' : '') + ' alt=""></span>' +
+            '<span class="track-upload-cover-caption">' + (coverUrl ? 'Cover selected' : 'No cover selected') + '</span>' +
+            '<button class="secondary-button track-upload-find-cover" type="button">Search cover</button>' +
+            '<label class="secondary-button admin-avatar-label">Change cover<input class="track-upload-cover-file" type="file" accept="image/jpeg,image/png,image/gif" hidden></label>' +
+            '<button class="secondary-button track-upload-paste-cover" type="button">Paste cover</button>' +
+            '<button class="admin-danger-button track-upload-remove-cover" type="button"' + (coverUrl ? '' : ' hidden') + '>Remove cover</button>' +
+            '</div><p class="form-status track-upload-row-status" role="status"></p></article>';
+    }
+
+    function renderTrackUploadList(panel) {
+        var data = trackUploadState.data || {};
+        var uploads = data.uploads || [];
+        var list = panel.querySelector('.track-upload-list');
+        var count = panel.querySelector('.track-upload-count');
+        if (!list) {
+            return;
+        }
+        if (count) {
+            count.textContent = uploads.length ? uploads.length + ' file' + (uploads.length === 1 ? '' : 's') : '';
+        }
+        if (!uploads.length) {
+            list.innerHTML = '<div class="empty-state"><p>No uploaded tracks yet. Choose MP3 files above.</p></div>';
+        } else {
+            var html = '';
+            for (var i = 0; i < uploads.length; i++) {
+                html += trackUploadRowMarkup(uploads[i], data.genres || []);
+            }
+            list.innerHTML = html;
+            var rows = list.querySelectorAll('.track-upload-row');
+            for (var r = 0; r < rows.length; r++) {
+                bindTrackUploadRow(rows[r]);
+            }
+        }
+        trackUploadUpdateConfirm(panel);
+    }
+
+    function applyTrackUploadEntry(row, upload) {
+        if (!row || !upload) {
+            return;
+        }
+        var nameEl = row.querySelector('.track-upload-name');
+        if (nameEl) {
+            nameEl.textContent = 'mp3_lradio/main/base/' + (upload.genre || '') + '/' + (upload.name || '');
+        }
+        var thumb = row.querySelector('.track-upload-cover-thumb');
+        var coverImg = row.querySelector('.track-upload-cover-thumb img');
+        var caption = row.querySelector('.track-upload-cover-caption');
+        var removeBtn = row.querySelector('.track-upload-remove-cover');
+        if (thumb && coverImg) {
+            if (upload.cover) {
+                coverImg.src = legacyUrl(upload.cover) + '&t=' + new Date().getTime();
+                thumb.hidden = false;
+            } else {
+                coverImg.removeAttribute('src');
+                thumb.hidden = true;
+            }
+        }
+        if (caption) {
+            caption.textContent = upload.cover ? 'Cover selected' : 'No cover selected';
+        }
+        if (removeBtn) {
+            removeBtn.hidden = !upload.cover;
+        }
+    }
+
+    function trackUploadRowFields(row) {
+        var artistEl = row.querySelector('.track-upload-artist');
+        var titleEl = row.querySelector('.track-upload-title');
+        var genreEl = row.querySelector('.track-upload-genre');
+        return {
+            token: row.getAttribute('data-token') || '',
+            artist: artistEl ? artistEl.value : '',
+            title: titleEl ? titleEl.value : '',
+            genre: genreEl ? genreEl.value : ''
+        };
+    }
+
+    function saveTrackUploadRow(row, callback) {
+        var fields = trackUploadRowFields(row);
+        var status = row.querySelector('.track-upload-row-status');
+        requestJson('POST', rootUrl('admin_tools.php'), JSON.stringify({
+            action: 'track_upload_save',
+            token: fields.token,
+            artist: fields.artist,
+            title: fields.title,
+            genre: fields.genre
+        }), getToken(), function (code, data) {
+            if (code < 200 || code >= 300 || !data || !data.ok) {
+                if (status) {
+                    status.textContent = getTrackUploadErrorMessage(data, code);
+                }
+                if (callback) {
+                    callback(false, null);
+                }
+                return;
+            }
+            applyTrackUploadEntry(row, data.upload);
+            if (status) {
+                status.textContent = 'Saved.';
+            }
+            if (callback) {
+                callback(true, data.upload);
+            }
+        });
+    }
+
+    function trackUploadCoverUploader(row, fields) {
+        return function (blob, status, done) {
+            var formData = new FormData();
+            formData.append('avatar', blob, 'cover.jpg');
+            var url = rootUrl('admin_tools.php?action=track_upload_cover&token=' + encodeURIComponent(fields.token) +
+                '&artist=' + encodeURIComponent(fields.artist) +
+                '&title=' + encodeURIComponent(fields.title) +
+                '&genre=' + encodeURIComponent(fields.genre));
+            request('POST', url, formData, {
+                Authorization: 'Bearer ' + getToken()
+            }, function (code, responseText) {
+                var data = null;
+                try { data = JSON.parse(responseText); } catch (error) { data = null; }
+                if (code < 200 || code >= 300 || !data || !data.ok) {
+                    if (status) {
+                        status.textContent = getTrackUploadErrorMessage(data, code);
+                    }
+                    done(false);
+                    return;
+                }
+                applyTrackUploadEntry(row, data.upload);
+                resetLocalCovers();
+                if (status) {
+                    status.textContent = '';
+                }
+                showToast('Cover saved for the uploaded track.');
+                done(true);
+            });
+        };
+    }
+
+    function openTrackUploadCoverEditor(row, image) {
+        var fields = trackUploadRowFields(row);
+        var status = row.querySelector('.track-upload-row-status');
+        openShowLogoEditor(fields.token, image, status, '', {
+            title: 'Edit cover image',
+            hint: 'The cover is saved as a square 600×600 JPEG and is used after the track is confirmed.',
+            saveLabel: 'Save cover',
+            upload: trackUploadCoverUploader(row, fields)
+        });
+    }
+
+    function bindTrackUploadRow(row) {
+        var token = row.getAttribute('data-token') || '';
+        var status = row.querySelector('.track-upload-row-status');
+        var check = row.querySelector('.track-upload-check');
+        if (check) {
+            check.addEventListener('change', function () {
+                if (this.checked) {
+                    trackUploadState.selected[token] = true;
+                } else {
+                    delete trackUploadState.selected[token];
+                }
+                trackUploadUpdateConfirm(row.closest ? row.closest('.admin-panel') : null);
+            });
+        }
+        var inputs = row.querySelectorAll('.track-upload-artist, .track-upload-title, .track-upload-genre');
+        for (var i = 0; i < inputs.length; i++) {
+            inputs[i].addEventListener('change', function () {
+                saveTrackUploadRow(row);
+            });
+        }
+        var deleteBtn = row.querySelector('.track-upload-delete');
+        if (deleteBtn) {
+            deleteBtn.addEventListener('click', function () {
+                var panel = row.closest ? row.closest('.admin-panel') : document.getElementById('global-admin-panel');
+                if (!window.confirm('Delete this uploaded file from the server?')) {
+                    return;
+                }
+                requestJson('POST', rootUrl('admin_tools.php'), JSON.stringify({
+                    action: 'track_upload_delete_file', token: token
+                }), getToken(), function (code, data) {
+                    if (code < 200 || code >= 300 || !data || !data.ok) {
+                        if (status) {
+                            status.textContent = getTrackUploadErrorMessage(data, code);
+                        }
+                        return;
+                    }
+                    delete trackUploadState.selected[token];
+                    showToast('Uploaded file deleted.');
+                    loadTrackUploadPanel(panel);
+                });
+            });
+        }
+        bindTrackUploadRowCovers(row, token, status);
+    }
+
+    function bindTrackUploadRowCovers(row, token, status) {
+        var coverFile = row.querySelector('.track-upload-cover-file');
+        if (coverFile) {
+            coverFile.addEventListener('change', function () {
+                var input = this;
+                var file = input.files && input.files.length ? input.files[0] : null;
+                input.value = '';
+                if (!file) {
+                    return;
+                }
+                if (!/^image\/(jpeg|png|gif)$/.test(file.type) || file.size > 10485760) {
+                    if (status) {
+                        status.textContent = 'Use a JPEG, PNG or GIF under 10 MB.';
+                    }
+                    return;
+                }
+                loadShowLogoImageFromBlob(file, status, function (image) {
+                    openTrackUploadCoverEditor(row, image);
+                });
+            });
+        }
+        var pasteBtn = row.querySelector('.track-upload-paste-cover');
+        if (pasteBtn) {
+            pasteBtn.addEventListener('click', function () {
+                if (status) {
+                    status.textContent = 'Reading the clipboard…';
+                }
+                readClipboardImage(function (blob) {
+                    loadShowLogoImageFromBlob(blob, status, function (image) {
+                        openTrackUploadCoverEditor(row, image);
+                    });
+                }, function (message) {
+                    if (status) {
+                        status.textContent = message;
+                    }
+                });
+            });
+        }
+        var findBtn = row.querySelector('.track-upload-find-cover');
+        if (findBtn) {
+            findBtn.addEventListener('click', function () {
+                var fields = trackUploadRowFields(row);
+                findBtn.disabled = true;
+                if (status) {
+                    status.className = 'form-status track-upload-row-status';
+                    status.textContent = 'Searching the internet for a cover…';
+                }
+                requestJson('POST', rootUrl('admin_tools.php'), JSON.stringify({
+                    action: 'track_upload_find_cover',
+                    token: fields.token,
+                    artist: fields.artist,
+                    title: fields.title,
+                    genre: fields.genre
+                }), getToken(), function (code, data) {
+                    findBtn.disabled = false;
+                    if (code < 200 || code >= 300 || !data || !data.ok) {
+                        if (status) {
+                            status.className = 'form-status is-error track-upload-row-status';
+                            status.textContent = getTrackUploadErrorMessage(data, code);
+                        }
+                        return;
+                    }
+                    applyTrackUploadEntry(row, data.upload);
+                    resetLocalCovers();
+                    if (status) {
+                        status.className = 'form-status is-success track-upload-row-status';
+                        status.textContent = 'Cover found and saved.';
+                    }
+                });
+            });
+        }
+        var removeBtn = row.querySelector('.track-upload-remove-cover');
+        if (removeBtn) {
+            removeBtn.addEventListener('click', function () {
+                if (!window.confirm('Remove the cover of this uploaded track?')) {
+                    return;
+                }
+                requestJson('POST', rootUrl('admin_tools.php'), JSON.stringify({
+                    action: 'track_upload_remove_cover', token: token
+                }), getToken(), function (code, data) {
+                    if (code < 200 || code >= 300 || !data || !data.ok) {
+                        if (status) {
+                            status.textContent = getTrackUploadErrorMessage(data, code);
+                        }
+                        return;
+                    }
+                    applyTrackUploadEntry(row, data.upload);
+                    resetLocalCovers();
+                    if (status) {
+                        status.textContent = '';
+                    }
+                });
+            });
+        }
+    }
+
+    function trackUploadUpdateConfirm(panel) {
+        if (!panel) {
+            panel = document.getElementById('global-admin-panel');
+        }
+        if (!panel) {
+            return;
+        }
+        var data = trackUploadState.data || {};
+        var uploads = data.uploads || [];
+        var count = 0;
+        for (var i = 0; i < uploads.length; i++) {
+            if (trackUploadState.selected[uploads[i].token]) {
+                count++;
+            }
+        }
+        var button = panel.querySelector('.track-upload-confirm');
+        if (button) {
+            button.disabled = count === 0;
+            button.textContent = 'Confirm selected' + (count ? ' (' + count + ')' : '');
+        }
+        var selectAll = panel.querySelector('.track-upload-select-all');
+        if (selectAll) {
+            selectAll.checked = uploads.length > 0 && count === uploads.length;
+        }
+    }
+
+    function bindTrackUploadPanel(panel) {
+        var fileInput = panel.querySelector('.track-upload-file');
+        if (fileInput) {
+            fileInput.addEventListener('change', function () {
+                var files = this.files ? Array.prototype.slice.call(this.files) : [];
+                this.value = '';
+                if (!files.length) {
+                    return;
+                }
+                uploadTrackFiles(panel, files);
+            });
+        }
+        var selectAll = panel.querySelector('.track-upload-select-all');
+        if (selectAll) {
+            selectAll.addEventListener('change', function () {
+                var data = trackUploadState.data || {};
+                var uploads = data.uploads || [];
+                trackUploadState.selected = {};
+                if (this.checked) {
+                    for (var i = 0; i < uploads.length; i++) {
+                        trackUploadState.selected[uploads[i].token] = true;
+                    }
+                }
+                var checks = panel.querySelectorAll('.track-upload-check');
+                for (var c = 0; c < checks.length; c++) {
+                    checks[c].checked = this.checked;
+                }
+                trackUploadUpdateConfirm(panel);
+            });
+        }
+        var confirmBtn = panel.querySelector('.track-upload-confirm');
+        if (confirmBtn) {
+            confirmBtn.addEventListener('click', function () {
+                confirmTrackUploads(panel);
+            });
+        }
+        var discardBtn = panel.querySelector('.track-upload-discard-all');
+        if (discardBtn) {
+            discardBtn.addEventListener('click', function () {
+                var data = trackUploadState.data || {};
+                var uploads = data.uploads || [];
+                if (!uploads.length) {
+                    return;
+                }
+                if (!window.confirm('Delete all ' + uploads.length + ' uploaded file(s) from the server?')) {
+                    return;
+                }
+                discardBtn.disabled = true;
+                deleteTrackUploads(panel, uploads, 0);
+            });
+        }
+    }
+
+    function deleteTrackUploads(panel, uploads, index) {
+        if (index >= uploads.length) {
+            trackUploadState.selected = {};
+            showToast('Uploaded files deleted.');
+            loadTrackUploadPanel(panel);
+            return;
+        }
+        requestJson('POST', rootUrl('admin_tools.php'), JSON.stringify({
+            action: 'track_upload_delete_file', token: uploads[index].token
+        }), getToken(), function () {
+            deleteTrackUploads(panel, uploads, index + 1);
+        });
+    }
+
+    // Uploads several MP3 files one after another; every file goes in 1 MB chunks, so PHP
+    // upload_max_filesize / post_max_size can never block the upload.
+    function uploadTrackFiles(panel, files) {
+        if (trackUploadState.uploading) {
+            return;
+        }
+        var status = panel.querySelector('.track-upload-status');
+        var progress = panel.querySelector('.track-upload-progress');
+        var bar = panel.querySelector('.track-upload-progress-bar');
+        var fileNameEl = panel.querySelector('.track-upload-file-name');
+        var errors = [];
+        var index = 0;
+        var dots = 0;
+        trackUploadState.uploading = true;
+        if (progress) {
+            progress.hidden = false;
+        }
+        if (bar) {
+            bar.style.width = '0%';
+        }
+
+        function finish() {
+            trackUploadState.uploading = false;
+            if (progress) {
+                progress.hidden = true;
+            }
+            if (fileNameEl) {
+                fileNameEl.textContent = '';
+            }
+            if (status) {
+                status.className = 'form-status track-upload-status' + (errors.length ? ' is-error' : ' is-success');
+                status.textContent = errors.length
+                    ? errors.join(' ')
+                    : 'Uploaded ' + dots + ' file' + (dots === 1 ? '' : 's') + ' to the temporary folder.';
+            }
+            renderTrackUploadList(panel);
+        }
+
+        function next() {
+            if (index >= files.length) {
+                finish();
+                return;
+            }
+            var file = files[index];
+            if (!/\.mp3$/i.test(file.name)) {
+                errors.push(file.name + ': only MP3 files are accepted.');
+                index++;
+                next();
+                return;
+            }
+            if (!file.size) {
+                errors.push(file.name + ': the file is empty.');
+                index++;
+                next();
+                return;
+            }
+            if (file.size > 524288000) {
+                errors.push(file.name + ': the file is too large (max 500 MB).');
+                index++;
+                next();
+                return;
+            }
+            var label = 'Uploading file ' + (index + 1) + ' of ' + files.length + ': ' + file.name;
+            if (fileNameEl) {
+                fileNameEl.textContent = file.name;
+            }
+            uploadTrackTempFile(panel, file, label, errors, function (entry) {
+                if (entry) {
+                    dots++;
+                    if (!trackUploadState.data) {
+                        trackUploadState.data = { uploads: [], genres: [] };
+                    }
+                    if (!trackUploadState.data.uploads) {
+                        trackUploadState.data.uploads = [];
+                    }
+                    trackUploadState.data.uploads.unshift(entry);
+                }
+                index++;
+                next();
+            });
+        }
+
+        next();
+    }
+
+    function uploadTrackTempFile(panel, file, label, errors, done) {
+        var status = panel.querySelector('.track-upload-status');
+        var bar = panel.querySelector('.track-upload-progress-bar');
+        var token = mixUploadRandomToken();
+        var chunkSize = 1024 * 1024;
+        var chunks = Math.ceil(file.size / chunkSize) || 1;
+        var index = 0;
+        var uploadedBytes = 0;
+
+        function setProgress(percent) {
+            if (bar) {
+                bar.style.width = percent + '%';
+            }
+            if (status) {
+                status.className = 'form-status track-upload-status';
+                status.textContent = label + ' — ' + percent + '%';
+            }
+        }
+
+        function fail(data, httpStatus) {
+            errors.push(file.name + ': ' + getTrackUploadErrorMessage(data, httpStatus));
+            done(null);
+        }
+
+        function sendNextChunk() {
+            var start = index * chunkSize;
+            var end = Math.min(file.size, start + chunkSize);
+            var part = file.slice(start, end);
+            var formData = new FormData();
+            formData.append('chunk', part, 'chunk.bin');
+            var xhr = new XMLHttpRequest();
+            xhr.open('POST', rootUrl('admin_tools.php?action=track_upload_chunk&token=' + token +
+                '&index=' + index + '&chunks=' + chunks + '&filename=' + encodeURIComponent(file.name)), true);
+            xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+            xhr.setRequestHeader('Authorization', 'Bearer ' + getToken());
+            xhr.upload.onprogress = function (event) {
+                if (event.lengthComputable) {
+                    var loaded = uploadedBytes + Math.min(event.loaded, end - start);
+                    setProgress(Math.max(0, Math.min(100, Math.round((loaded / file.size) * 100))));
+                }
+            };
+            xhr.onreadystatechange = function () {
+                if (xhr.readyState !== 4) {
+                    return;
+                }
+                var data = null;
+                try { data = JSON.parse(xhr.responseText); } catch (error) { data = null; }
+                if (xhr.status < 200 || xhr.status >= 300 || !data || !data.ok) {
+                    fail(data, xhr.status);
+                    return;
+                }
+                uploadedBytes = end;
+                index++;
+                if (index < chunks) {
+                    sendNextChunk();
+                    return;
+                }
+                setProgress(100);
+                done(data.upload || null);
+            };
+            xhr.onerror = function () {
+                fail(null, 0);
+            };
+            xhr.send(formData);
+        }
+
+        sendNextChunk();
+    }
+
+    // Sends the selected uploads to mp3_lradio/main/base/<style>/ and data/base.txt.
+    function confirmTrackUploads(panel) {
+        var data = trackUploadState.data || {};
+        var uploads = data.uploads || [];
+        var items = [];
+        for (var i = 0; i < uploads.length; i++) {
+            var upload = uploads[i];
+            if (!trackUploadState.selected[upload.token]) {
+                continue;
+            }
+            var row = panel.querySelector('.track-upload-row[data-token="' + upload.token + '"]');
+            if (row) {
+                var fields = trackUploadRowFields(row);
+                items.push({ token: fields.token, artist: fields.artist, title: fields.title, genre: fields.genre });
+            } else {
+                items.push({ token: upload.token, artist: upload.artist, title: upload.title, genre: upload.genre });
+            }
+        }
+        var status = panel.querySelector('.track-upload-confirm-status');
+        var button = panel.querySelector('.track-upload-confirm');
+        if (!items.length) {
+            if (status) {
+                status.className = 'form-status is-error track-upload-confirm-status';
+                status.textContent = 'Select at least one uploaded track.';
+            }
+            return;
+        }
+        if (button) {
+            button.disabled = true;
+        }
+        if (status) {
+            status.className = 'form-status track-upload-confirm-status';
+            status.textContent = 'Saving ' + items.length + ' track(s) to the base…';
+        }
+        requestJson('POST', rootUrl('admin_tools.php'), JSON.stringify({
+            action: 'track_upload_confirm', items: items
+        }), getToken(), function (code, response) {
+            if (code < 200 || code >= 300 || !response || !response.ok) {
+                if (button) {
+                    button.disabled = false;
+                }
+                if (status) {
+                    status.className = 'form-status is-error track-upload-confirm-status';
+                    status.textContent = getTrackUploadErrorMessage(response, code);
+                }
+                return;
+            }
+            var added = response.added || [];
+            var failed = response.failed || [];
+            var message = added.length + ' track' + (added.length === 1 ? '' : 's') + ' added to the base';
+            if (failed.length) {
+                message += ', ' + failed.length + ' failed';
+            }
+            if (status) {
+                status.className = 'form-status track-upload-confirm-status' + (failed.length ? ' is-error' : ' is-success');
+                status.textContent = message + '.';
+            }
+            showToast(message + '.');
+            trackUploadState.selected = {};
+            trackUploadState.data = {
+                genres: data.genres || [],
+                default_genre: data.default_genre || '',
+                uploads: response.uploads || []
+            };
+            if (added.length) {
+                resetLocalCovers();
+                adminTrackCoverCache = {};
+                delete feedCache[legacyUrl('data/base.txt')];
+            }
+            renderTrackUploadList(panel);
+        });
+    }
+
     // Track base administration: sorting, filtering and activating/deactivating records.
     var trackAdminState = { filter: 'all', sort: 'name', dir: 'asc', offset: 0, query: '', limit: 50 };
 
@@ -9705,7 +10429,8 @@
         var signatureMissing = parseInt(signatures.missing_total, 10) || 0;
         var filters = [['all', 'All tracks'], ['active', 'Active only'], ['inactive', 'Inactive only']];
         var html = '<div class="section-heading"><div><p class="eyebrow">ADMINISTRATION</p><h2>Track base</h2></div>' +
-            '<div class="battle-admin-heading-actions"><button class="secondary-button" type="button" data-action="admin-open" data-admin-section="track-scan">Update Base</button></div></div>' +
+            '<div class="battle-admin-heading-actions"><button class="secondary-button" type="button" data-action="admin-open" data-admin-section="track_upload">Upload tracks</button>' +
+            '<button class="secondary-button" type="button" data-action="admin-open" data-admin-section="track-scan">Update Base</button></div></div>' +
             '<p class="analytics-footnote">' + (parseInt(data.active_total, 10) || 0) + ' active · ' +
             (parseInt(data.inactive_total, 10) || 0) + ' inactive. Inactive records keep their likes but are skipped by rotation, search and the cover finder.</p>' +
             '<p class="analytics-footnote admin-signature-summary">' +
