@@ -28,13 +28,13 @@
 - По отдельным функциям: `PLAYER_EQUALIZER.md`, `SCHEDULE_TIMEZONE.md`, `LISTENER_GEO.md`,
   `LISTENER_WEATHER.md`, `ADMIN_LIVE_COUNTER.md`, `ADMIN_MAILER.md`, `CHAT_EMOJI_GIF.md`,
   `MIX_LIKES.md`, `TRACK_BASE.md`, `COVER_FINDER_FIX_DEPLOY.md`, `SEASONAL_NIGHT_MODE.md`,
-  `RESIDENT_DJ.md`, `MIXSHOW_UPLOAD.md`, `TRACK_UPLOAD.md`.
+  `RESIDENT_DJ.md`, `MIXSHOW_UPLOAD.md`, `TRACK_UPLOAD.md`, `SIGNATURES_DB.md`.
 
 ## Инструменты
 
 - **`tools/mixshow-sync/`** — программа для вещающего компьютера (SAM Broadcaster на Windows):
   ежедневно в 18:00 забирает свежие миксы с сайта (`W:\mp3_lradio\main\podcast`) в
-  `C:\SAM\Mixes\<Day>`, чистит старые выпуски и пересобирает плейлисты
+  `C:\SAM\Mixes\01 Monday` … `07 Sunday`, чистит старые выпуски и пересобирает плейлисты
   `C:\SAM\Mixes\Pal\m3u\01monday.m3u…`, есть кнопка принудительного обновления.
   Подробности — `tools/mixshow-sync/README.md`.
 - **`tools/make-logo-icons.ps1`**, **`tools/make-icons.ps1`** — сборка логотипа и набора иконок сайта.

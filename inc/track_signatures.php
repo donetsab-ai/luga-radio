@@ -233,6 +233,281 @@ function ts_catalog_signature_report($documentRoot, $dataDirectory)
     return $report;
 }
 
+// --- Signature database: data/signatures.txt ------------------------------------------------
+// Public text base of the waveform signatures (PNG) available on the site, so the broadcasting
+// PC can check in one request which signatures exist and which are missing.
+// Refreshed by listeners_sampler.php (at most once every 5 minutes) and on demand by
+// signatures_db.php.
+//
+// File format (UTF-8, LF): "# ..." comments, then rows
+//   status|kind|genre|name|size|mtime|path
+//   status = ok (PNG exists) | missing (catalogue track/episode has no PNG)
+//   kind   = base (music track: base/<genre>/Waves) | podcast (mixshow: podcast/Waves)
+//   genre  = genre folder for base, empty for podcast
+//   name   = track/episode title without .mp3 (compare case-insensitively)
+//   size   = PNG size in bytes, mtime = unix time (0 for missing)
+//   path   = path relative to the document root, empty for missing
+
+function ts_database_path($dataDirectory)
+{
+    return rtrim($dataDirectory, '/\\') . '/signatures.txt';
+}
+
+function ts_database_stamp_path($dataDirectory)
+{
+    return rtrim($dataDirectory, '/\\') . '/signatures_db.stamp';
+}
+
+// One database field: no pipes, no line breaks, collapsed spaces.
+function ts_database_clean($value)
+{
+    $value = str_replace(array('|', "\r", "\n"), ' ', (string)$value);
+    return trim(preg_replace('/\s+/', ' ', $value));
+}
+
+function ts_database_sort_by_name($a, $b)
+{
+    return strcasecmp($a['name'], $b['name']);
+}
+
+function ts_database_sort_by_genre($a, $b)
+{
+    $cmp = strcasecmp($a['genre'], $b['genre']);
+    return $cmp !== 0 ? $cmp : strcasecmp($a['name'], $b['name']);
+}
+
+// Scans every Waves folder for available signature PNGs.
+// Returns array('available' => array(kind => key => true), 'base' => rows, 'podcast' => rows).
+function ts_database_scan($documentRoot)
+{
+    $mainDir = ts_main_directory($documentRoot);
+    $available = array('base' => array(), 'podcast' => array());
+    $baseRows = array();
+    $podcastRows = array();
+
+    // Music tracks: mp3_lradio/main/base/<genre>/Waves/*.png
+    $baseDir = $mainDir . '/base';
+    if (is_dir($baseDir)) {
+        $folders = @scandir($baseDir);
+        if (is_array($folders)) {
+            foreach ($folders as $folder) {
+                if ($folder === '.' || $folder === '..' || $folder === 'Waves') {
+                    continue;
+                }
+                $wavesDir = $baseDir . '/' . $folder . '/Waves';
+                if (!is_dir($wavesDir) || is_link($wavesDir)) {
+                    continue;
+                }
+                $files = @scandir($wavesDir);
+                if (!is_array($files)) {
+                    continue;
+                }
+                foreach ($files as $file) {
+                    if (!preg_match('/\.png$/i', $file)) {
+                        continue;
+                    }
+                    $full = $wavesDir . '/' . $file;
+                    if (!is_file($full)) {
+                        continue;
+                    }
+                    $title = ts_database_clean(preg_replace('/\.png$/i', '', $file));
+                    $key = tc_key($title);
+                    if ($title === '' || $key === '') {
+                        continue;
+                    }
+                    $available['base'][$key] = true;
+                    $baseRows[] = array(
+                        'genre' => strtolower($folder),
+                        'name' => $title,
+                        'size' => (int)filesize($full),
+                        'mtime' => (int)filemtime($full),
+                        'path' => 'mp3_lradio/main/base/' . $folder . '/Waves/' . $file
+                    );
+                }
+            }
+        }
+    }
+
+    // Mixshow episodes: mp3_lradio/main/podcast/Waves/*.png
+    $podcastWaves = $mainDir . '/podcast/Waves';
+    if (is_dir($podcastWaves) && !is_link($podcastWaves)) {
+        $files = @scandir($podcastWaves);
+        if (is_array($files)) {
+            foreach ($files as $file) {
+                if (!preg_match('/\.png$/i', $file)) {
+                    continue;
+                }
+                $full = $podcastWaves . '/' . $file;
+                if (!is_file($full)) {
+                    continue;
+                }
+                $title = ts_database_clean(preg_replace('/\.png$/i', '', $file));
+                $key = tc_key($title);
+                if ($title === '' || $key === '') {
+                    continue;
+                }
+                $available['podcast'][$key] = true;
+                $podcastRows[] = array(
+                    'name' => $title,
+                    'size' => (int)filesize($full),
+                    'mtime' => (int)filemtime($full),
+                    'path' => 'mp3_lradio/main/podcast/Waves/' . $file
+                );
+            }
+        }
+    }
+    return array('available' => $available, 'base' => $baseRows, 'podcast' => $podcastRows);
+}
+
+// Builds the database rows: available signatures first, then catalogue tracks/episodes
+// that have no signature. Returns array('rows' => list of database lines, 'counts' => totals).
+function ts_database_rows($documentRoot, $dataDirectory)
+{
+    $counts = array('ok_base' => 0, 'ok_podcast' => 0, 'missing_base' => 0, 'missing_podcast' => 0);
+    $scan = ts_database_scan($documentRoot);
+    $available = $scan['available'];
+    $baseRows = $scan['base'];
+    $podcastRows = $scan['podcast'];
+
+    // Catalogue tracks without a signature (data/base.txt, "inactive" rows skipped).
+    $missingBase = array();
+    $baseFile = rtrim($dataDirectory, '/\\') . '/base.txt';
+    $lines = is_readable($baseFile) ? @file($baseFile, FILE_IGNORE_NEW_LINES) : false;
+    if (is_array($lines)) {
+        foreach ($lines as $line) {
+            $fields = array_pad(explode('|', $line), 5, '');
+            $name = trim(preg_replace('/^\xEF\xBB\xBF/', '', $fields[0]));
+            if ($name === '' || strcasecmp($name, 'Thumbs.db') === 0 || !preg_match('/\.mp3$/i', $name)) {
+                continue;
+            }
+            if (trim($fields[4]) === 'inactive') {
+                continue;
+            }
+            $key = tc_key($name);
+            if ($key === '' || isset($available['base'][$key])) {
+                continue;
+            }
+            $missingBase[] = array(
+                'genre' => ts_database_clean($fields[3]),
+                'name' => ts_database_clean(preg_replace('/\.mp3$/i', '', $name))
+            );
+        }
+    }
+
+    // Mixshow episodes without a signature (data/main.txt, "removed" rows skipped).
+    $missingPodcast = array();
+    $mainFile = rtrim($dataDirectory, '/\\') . '/main.txt';
+    $lines = is_readable($mainFile) ? @file($mainFile, FILE_IGNORE_NEW_LINES) : false;
+    if (is_array($lines)) {
+        foreach ($lines as $line) {
+            $fields = array_pad(explode('|', $line), 5, '');
+            $name = trim(preg_replace('/^\xEF\xBB\xBF/', '', $fields[0]));
+            if ($name === '' || !preg_match('/\.mp3$/i', $name)) {
+                continue;
+            }
+            if (trim($fields[4]) === 'removed') {
+                continue;
+            }
+            $key = tc_key($name);
+            if ($key === '' || isset($available['podcast'][$key])) {
+                continue;
+            }
+            $missingPodcast[] = array('name' => ts_database_clean(preg_replace('/\.mp3$/i', '', $name)));
+        }
+    }
+
+    usort($baseRows, 'ts_database_sort_by_genre');
+    usort($missingBase, 'ts_database_sort_by_genre');
+    usort($podcastRows, 'ts_database_sort_by_name');
+    usort($missingPodcast, 'ts_database_sort_by_name');
+
+    $rows = array();
+    foreach ($baseRows as $row) {
+        $rows[] = 'ok|base|' . $row['genre'] . '|' . $row['name'] . '|' . $row['size'] . '|' . $row['mtime'] . '|' . $row['path'];
+        $counts['ok_base']++;
+    }
+    foreach ($podcastRows as $row) {
+        $rows[] = 'ok|podcast||' . $row['name'] . '|' . $row['size'] . '|' . $row['mtime'] . '|' . $row['path'];
+        $counts['ok_podcast']++;
+    }
+    foreach ($missingBase as $row) {
+        $rows[] = 'missing|base|' . $row['genre'] . '|' . $row['name'] . '|0|0|';
+        $counts['missing_base']++;
+    }
+    foreach ($missingPodcast as $row) {
+        $rows[] = 'missing|podcast||' . $row['name'] . '|0|0|';
+        $counts['missing_podcast']++;
+    }
+    return array('rows' => $rows, 'counts' => $counts);
+}
+
+// Writes data/signatures.txt (temp file + rename, so readers never see a half-written base).
+// Returns a summary array or false when the data directory is not writable.
+function ts_write_database($documentRoot, $dataDirectory)
+{
+    $dir = rtrim($dataDirectory, '/\\');
+    if ($dir === '' || !is_dir($dir) || !is_writable($dir)) {
+        return false;
+    }
+    $collected = ts_database_rows($documentRoot, $dataDirectory);
+    $counts = $collected['counts'];
+    $now = time();
+    $lines = array();
+    $lines[] = '# LUGA RADIO - signature database (waveform PNG)';
+    $lines[] = '# generated: ' . date('Y-m-d H:i:s', $now) . ' (unix ' . $now . ')';
+    $lines[] = '# totals: ok=' . ($counts['ok_base'] + $counts['ok_podcast']) .
+        ' (base ' . $counts['ok_base'] . ', podcast ' . $counts['ok_podcast'] . '), missing=' .
+        ($counts['missing_base'] + $counts['missing_podcast']) . ' (base ' . $counts['missing_base'] .
+        ', podcast ' . $counts['missing_podcast'] . ')';
+    $lines[] = '# fields: status|kind|genre|name|size|mtime|path';
+    $lines[] = '#   status=ok: signature file exists; status=missing: catalogue track/episode has no signature';
+    $lines[] = '#   kind=base: music track (mp3_lradio/main/base/<genre>/Waves); kind=podcast: mixshow (mp3_lradio/main/podcast/Waves)';
+    $lines[] = '#   name: track/episode title without extension, compare case-insensitively';
+    $lines[] = '#   path: file path relative to the site root, empty for missing rows';
+    foreach ($collected['rows'] as $row) {
+        $lines[] = $row;
+    }
+    $text = implode("\n", $lines) . "\n";
+    $target = ts_database_path($dir);
+    $temp = $target . '.tmp_' . md5(uniqid('', true));
+    if (@file_put_contents($temp, $text) === false) {
+        return false;
+    }
+    if (!@rename($temp, $target)) {
+        @unlink($temp);
+        return false;
+    }
+    return array(
+        'file' => $target,
+        'ok' => $counts['ok_base'] + $counts['ok_podcast'],
+        'missing' => $counts['missing_base'] + $counts['missing_podcast'],
+        'ok_base' => $counts['ok_base'],
+        'ok_podcast' => $counts['ok_podcast'],
+        'missing_base' => $counts['missing_base'],
+        'missing_podcast' => $counts['missing_podcast'],
+        'bytes' => strlen($text),
+        'updated' => $now
+    );
+}
+
+// Refreshes data/signatures.txt at most once per $intervalSeconds (used by the sampler cron).
+// Returns the ts_write_database() summary, null when the current base is still fresh,
+// or false when the file could not be written.
+function ts_database_maybe_refresh($documentRoot, $dataDirectory, $intervalSeconds = 300)
+{
+    $stamp = ts_database_stamp_path($dataDirectory);
+    $now = time();
+    if (is_file($stamp) && $now - (int)@file_get_contents($stamp) < (int)$intervalSeconds) {
+        return null;
+    }
+    $result = ts_write_database($documentRoot, $dataDirectory);
+    if ($result === false) {
+        return false;
+    }
+    @file_put_contents($stamp, (string)$now, LOCK_EX);
+    return $result;
+}
+
 // Deletes one signature PNG by its path relative to mp3_lradio/main.
 // Returns true on success or an error code string.
 function ts_delete($documentRoot, $relative)

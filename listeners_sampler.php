@@ -448,6 +448,17 @@ if (is_file($geoLibraryDir . '/inc/geo.php')) {
     }
 }
 
+// Signature database (data/signatures.txt): the waveform signatures available on the site
+// plus catalogue tracks/episodes that have none. Refreshed at most once every 5 minutes,
+// so the broadcasting PC can compare its files against a single small text file.
+$signatureLibraryDir = is_file($samplerDir . '/inc/track_signatures.php') ? $samplerDir : $root;
+if (is_file($signatureLibraryDir . '/inc/track_signatures.php')) {
+    require_once $signatureLibraryDir . '/inc/track_signatures.php';
+    if (function_exists('ts_database_maybe_refresh')) {
+        ts_database_maybe_refresh($root, $root . '/data', 300);
+    }
+}
+
 sampler_hourly_playlists($root, $parentRoot);
 sampler_legacy_peak($root . '/data/peak.txt', $lastSample);
 if ($webMode) {
