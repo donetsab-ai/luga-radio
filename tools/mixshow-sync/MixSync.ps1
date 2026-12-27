@@ -1,0 +1,1623 @@
+﻿# LUGA RADIO - daily mixshow sync for the SAM Broadcaster PC.
+#
+# Reads the site Air Schedule (data/air_base.txt) and the active episodes list (data/main.txt),
+# copies the freshest episode of every scheduled mixshow into C:\SAM\Mixes\<Day> and rebuilds
+# the SAM playlists C:\SAM\Mixes\Pal\m3u\NN<day>.m3u (01monday.m3u ... 07sunday.m3u).
+# Old mixes of a show are removed; when a show has no new episode yet, the latest episode
+# available on the site stays in the air.
+#
+# Usage:
+#   powershell -ExecutionPolicy Bypass -File tools\mixshow-sync\MixSync.ps1            (GUI + 18:00 timer)
+#   powershell -ExecutionPolicy Bypass -File tools\mixshow-sync\MixSync.ps1 -RunOnce   (one pass, Task Scheduler)
+#   powershell -ExecutionPolicy Bypass -File tools\mixshow-sync\MixSync.ps1 -RunOnce -DryRun
+#
+# Requires Windows PowerShell 3.0+ (no extra modules). Config: mixsync.config.json next to this script.
+
+param(
+    [switch]$RunOnce,
+    [switch]$DryRun,
+    [string]$ConfigPath = ''
+)
+
+$ErrorActionPreference = 'Stop'
+
+$script:AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+if ($ConfigPath -eq '') {
+    $ConfigPath = Join-Path $script:AppDir 'mixsync.config.json'
+}
+$script:ConfigPath = $ConfigPath
+$script:ConsoleMode = [bool]$RunOnce
+$script:LogPath = ''
+$script:LogCallback = $null
+$script:Config = $null
+
+# Shared state between the sync engine and the window: live progress + pause/cancel requests.
+$script:Control = [pscustomobject]@{
+    PauseRequested   = $false
+    CancelRequested  = $false
+    ProgressCallback = $null      # scriptblock: param($Info) - called with stage/copy updates
+    Pump             = $null      # scriptblock: keeps the window alive while paused
+    FileIndex        = 0
+    FileCount        = 0
+    FileName         = ''
+    FileBase         = [int64]0
+    FileDone         = [int64]0
+    FileTotal        = [int64]0
+    OverallDone      = [int64]0
+    OverallTotal     = [int64]0
+    SpeedBps         = 0.0
+}
+
+# ---------------------------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------------------------
+
+function New-DefaultDays {
+    return @(
+        @{ day = 1; folder = '01 Monday';    m3u = '01monday.m3u' },
+        @{ day = 2; folder = '02 Tuesday';   m3u = '02tuesday.m3u' },
+        @{ day = 3; folder = '03 Wednesday'; m3u = '03wednesday.m3u' },
+        @{ day = 4; folder = '04 Thursday';  m3u = '04thursday.m3u' },
+        @{ day = 5; folder = '05 Friday';    m3u = '05friday.m3u' },
+        @{ day = 6; folder = '06 Saturday';  m3u = '06saturday.m3u' },
+        @{ day = 7; folder = '07 Sunday';    m3u = '07sunday.m3u' }
+    )
+}
+
+function New-DefaultConfig {
+    return [ordered]@{
+        source   = [ordered]@{
+            podcastDir  = 'W:\mp3_lradio\main\podcast'
+            dataDir     = 'W:\data'
+            siteBaseUrl = 'https://lradio.in'
+        }
+        target   = [ordered]@{
+            mixesRoot = 'C:\SAM\Mixes'
+            m3uDir    = 'C:\SAM\Mixes\Pal\m3u'
+        }
+        schedule = [ordered]@{
+            useRotation = $true
+        }
+        days             = (New-DefaultDays)
+        keepPerShow      = 1
+        keepUnknownFiles = $false
+        verifyHashes     = $false
+        oldMixesDir      = ''
+        extInf           = -1
+        durationInM3u    = $true
+        m3uEncoding      = 'utf8'
+        dailyTime        = '18:00'
+        runOnStart       = $true
+        logFile          = 'mixsync.log'
+        lockFile         = 'mixsync.lock'
+    }
+}
+
+function Get-ConfigValue {
+    param($Config, [string]$Path, $Default = $null)
+    $current = $Config
+    foreach ($part in $Path.Split('.')) {
+        if ($null -eq $current) { return $Default }
+        $prop = $current.PSObject.Properties[$part]
+        if ($null -eq $prop) { return $Default }
+        $current = $prop.Value
+    }
+    if ($null -eq $current) { return $Default }
+    return $current
+}
+
+function Read-Config {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        $json = (New-DefaultConfig) | ConvertTo-Json -Depth 6
+        [System.IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
+        return ($json | ConvertFrom-Json)
+    }
+    $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    if ($text.Trim() -eq '') {
+        return ((New-DefaultConfig) | ConvertTo-Json -Depth 6 | ConvertFrom-Json)
+    }
+    return ($text | ConvertFrom-Json)
+}
+
+# ---------------------------------------------------------------------------------------------
+# Logging and single-instance lock
+# ---------------------------------------------------------------------------------------------
+
+function Initialize-Log {
+    param($Cfg)
+    $logName = [string](Get-ConfigValue $Cfg 'logFile' 'mixsync.log')
+    if ([System.IO.Path]::IsPathRooted($logName)) {
+        $path = $logName
+    } else {
+        $path = Join-Path $script:AppDir $logName
+    }
+    $dir = Split-Path -Parent $path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    if (Test-Path -LiteralPath $path) {
+        $info = Get-Item -LiteralPath $path
+        if ($info.Length -gt 2MB) {
+            $old = $path + '.old'
+            if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
+            Move-Item -LiteralPath $path -Destination $old -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $script:LogPath = $path
+}
+
+function Write-Log {
+    param([string]$Message, [string]$Level = 'INFO')
+    $line = '[{0}] {1,-5} {2}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Level, $Message
+    if ($script:LogPath -ne '') {
+        try {
+            [System.IO.File]::AppendAllText($script:LogPath, $line + [Environment]::NewLine, [System.Text.Encoding]::UTF8)
+        } catch { }
+    }
+    if ($script:LogCallback) {
+        try { & $script:LogCallback $line } catch { }
+    }
+    if ($script:ConsoleMode) {
+        Write-Output $line
+    }
+}
+
+function Get-LockFilePath {
+    param($Cfg)
+    $name = [string](Get-ConfigValue $Cfg 'lockFile' 'mixsync.lock')
+    if ([System.IO.Path]::IsPathRooted($name)) { return $name }
+    return (Join-Path $script:AppDir $name)
+}
+
+function Enter-SyncLock {
+    param([string]$Path, [int]$TimeoutSeconds = 60)
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ($true) {
+        try {
+            $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + ' pid=' + $PID)
+            $stream.SetLength(0)
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush()
+            return $stream
+        } catch {
+            if ((Get-Date) -ge $deadline) { return $null }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+}
+
+function Exit-SyncLock {
+    param($Stream)
+    if ($null -ne $Stream) {
+        try { $Stream.Close(); $Stream.Dispose() } catch { }
+    }
+}
+
+# ---------------------------------------------------------------------------------------------
+# Site data: Air Schedule (air_base.txt), episode list (main.txt), podcast files
+# ---------------------------------------------------------------------------------------------
+
+function Get-RemoteText {
+    param([string]$Url)
+    try {
+        $client = New-Object System.Net.WebClient
+        $client.Encoding = [System.Text.Encoding]::UTF8
+        $client.Headers.Add('User-Agent', 'LugaRadioMixSync/1.0')
+        $text = $client.DownloadString($Url)
+        $client.Dispose()
+        return $text
+    } catch {
+        return $null
+    }
+}
+
+# Test-Path that does not throw for a disconnected drive (W: not mapped right now).
+function Test-PathSafe {
+    param([string]$Path)
+    if ($Path -eq $null -or $Path -eq '') { return $false }
+    try {
+        if (Test-Path -LiteralPath $Path) { return $true }
+        return $false
+    } catch {
+        return $false
+    }
+}
+
+# Reads one of the site data files: mapped drive first (W:\data\<name>), HTTP as a fallback.
+function Read-SiteTextFile {
+    param($Cfg, [string]$Name)
+    $dataDir = [string](Get-ConfigValue $Cfg 'source.dataDir' '')
+    if ($dataDir -ne '') {
+        $path = [System.IO.Path]::Combine($dataDir, $Name)
+        try {
+            if (Test-PathSafe $path) {
+                return [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+            }
+        } catch { }
+    }
+    $base = [string](Get-ConfigValue $Cfg 'source.siteBaseUrl' '')
+    if ($base -ne '') {
+        $text = Get-RemoteText ($base.TrimEnd('/') + '/data/' + $Name)
+        if ($null -ne $text) {
+            Write-Log ("{0} прочитан с сайта: {1}" -f $Name, $base) 'WARN'
+            return $text
+        }
+    }
+    return $null
+}
+
+# Air Schedule rows: day|time|title|author|w1|w2|w3|w4|description (day 1 = Monday, weeks 0/1).
+function Get-Schedule {
+    param($Cfg)
+    $text = Read-SiteTextFile $Cfg 'air_base.txt'
+    if ($null -eq $text) {
+        throw ('Расписание air_base.txt недоступно: проверьте диск ' + (Get-ConfigValue $Cfg 'source.dataDir' '') + ' или siteBaseUrl.')
+    }
+    $shows = New-Object System.Collections.ArrayList
+    foreach ($rawLine in ($text -split "`r?`n")) {
+        $line = $rawLine.TrimStart([char]0xFEFF)
+        if ($line.Trim() -eq '') { continue }
+        $f = $line.Split('|')
+        if ($f.Length -lt 8) { continue }
+        $day = 0
+        if (-not [int]::TryParse($f[0].Trim(), [ref]$day)) { continue }
+        if ($day -lt 1 -or $day -gt 7) { continue }
+        $weeks = @($f[4].Trim(), $f[5].Trim(), $f[6].Trim(), $f[7].Trim())
+        $active = $false
+        foreach ($week in $weeks) { if ($week -eq '1') { $active = $true } }
+        if (-not $active) { continue }
+        [void]$shows.Add([pscustomobject]@{
+            Day    = $day
+            Time   = $f[1].Trim()
+            Title  = $f[2].Trim()
+            Author = $f[3].Trim()
+            Weeks  = $weeks
+        })
+    }
+    return $shows
+}
+
+# Same unique-shows list as lr_unique_shows() on the site (author + title key).
+function Get-UniqueShows {
+    param($Shows)
+    $seen = @{}
+    $unique = New-Object System.Collections.ArrayList
+    foreach ($show in $Shows) {
+        $key = ($show.Author + '|' + $show.Title).ToLowerInvariant()
+        if (-not $seen.ContainsKey($key)) {
+            $seen[$key] = $true
+            [void]$unique.Add($show)
+        }
+    }
+    return $unique
+}
+
+# Port of lr_episode_matches_show() from inc/seo.php: which episode belongs to which show.
+function Test-EpisodeMatchesShow {
+    param([string]$EpisodeTitle, $Show, $UniqueShows)
+    $author = $Show.Author.Trim().ToLowerInvariant()
+    if ($author -eq '') { return $false }
+    $showTitle = $Show.Title.Trim().ToLowerInvariant()
+    $episodeName = $EpisodeTitle.ToLowerInvariant()
+    if ($author -eq 'dj grom cy') {
+        $needle = $showTitle
+        if ($needle -eq '') { $needle = 'retro electro' }
+        return $episodeName.Contains($needle)
+    }
+    if (-not $episodeName.StartsWith($author)) { return $false }
+    # Episodes of a more specific author (e.g. "DJ Grom CY") do not belong to "DJ Grom".
+    foreach ($other in $UniqueShows) {
+        $otherAuthor = $other.Author.Trim().ToLowerInvariant()
+        if ($otherAuthor.Length -gt $author.Length -and $otherAuthor.Contains($author) -and $episodeName.Contains($otherAuthor)) {
+            return $false
+        }
+    }
+    # When one author hosts several shows, the episode must also name the show.
+    if ($showTitle -ne '') {
+        $count = 0
+        foreach ($other in $UniqueShows) {
+            if ($other.Author.Trim().ToLowerInvariant() -eq $author) { $count++ }
+        }
+        if ($count -gt 1) { return $episodeName.Contains($showTitle) }
+    }
+    return $true
+}
+
+# data/main.txt: name|likes|date|flag[|removed] - date = publish time, flag 5 = "removed".
+function Get-MainIndex {
+    param($Cfg)
+    $index = @{}
+    $text = Read-SiteTextFile $Cfg 'main.txt'
+    if ($null -eq $text) { return $index }
+    foreach ($rawLine in ($text -split "`r?`n")) {
+        $line = $rawLine.TrimStart([char]0xFEFF)
+        if ($line.Trim() -eq '') { continue }
+        $f = $line.Split('|')
+        $name = $f[0].Trim()
+        if ($name -eq '') { continue }
+        $date = [int64]0
+        if ($f.Length -gt 2) { [void][int64]::TryParse($f[2].Trim(), [ref]$date) }
+        $removed = ($f.Length -gt 4 -and $f[4].Trim() -eq 'removed')
+        $index[$name.ToLowerInvariant()] = @{ Date = $date; Removed = $removed }
+    }
+    return $index
+}
+
+# Episode number from the file title ("Author - Show 842 Extra" -> 842, "Show September 2026" -> -1).
+function Get-EpisodeNumber {
+    param([string]$Title)
+    $found = [regex]::Matches($Title, '(?<!\d)(\d{1,6})(?!\d)')
+    if ($found.Count -eq 0) { return -1 }
+    $value = 0
+    if (-not [int]::TryParse($found[$found.Count - 1].Groups[1].Value, [ref]$value)) { return -1 }
+    if ($value -ge 1900 -and $value -le 2100) { return -1 }
+    return $value
+}
+
+# All podcast files on the site with their publish date (main.txt date wins over the file time).
+function Get-Episodes {
+    param($Cfg, $MainIndex)
+    $podcastDir = [string](Get-ConfigValue $Cfg 'source.podcastDir' '')
+    if ($podcastDir -eq '' -or -not (Test-PathSafe $podcastDir)) {
+        throw ('Папка миксов на сервере недоступна: ' + $podcastDir + ' (проверьте, что диск подключён)')
+    }
+    $epoch = New-Object DateTime(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    $list = New-Object System.Collections.ArrayList
+    $files = @(Get-ChildItem -LiteralPath $podcastDir -Filter '*.mp3' -File -ErrorAction SilentlyContinue)
+    foreach ($file in $files) {
+        $name = $file.Name
+        $date = $file.LastWriteTimeUtc
+        $removed = $false
+        if ($MainIndex -and $MainIndex.ContainsKey($name.ToLowerInvariant())) {
+            $info = $MainIndex[$name.ToLowerInvariant()]
+            $removed = [bool]$info.Removed
+            if ($info.Date -gt 0) { $date = $epoch.AddSeconds([double]$info.Date) }
+        }
+        if ($removed) { continue }
+        $title = [System.IO.Path]::GetFileNameWithoutExtension($name)
+        [void]$list.Add([pscustomobject]@{
+            Name       = $name
+            Title      = $title
+            Date       = $date
+            MTime      = $file.LastWriteTimeUtc
+            Size       = $file.Length
+            Number     = (Get-EpisodeNumber $title)
+            Duration   = 0
+            SourcePath = $file.FullName
+        })
+    }
+    return $list
+}
+
+# Newest episode first: publish date, then episode number, then file time.
+function Get-NewestFirst {
+    param($Episodes)
+    return @($Episodes | Sort-Object -Property @{ Expression = { $_.Date }; Descending = $true },
+        @{ Expression = { $_.Number }; Descending = $true },
+        @{ Expression = { $_.MTime }; Descending = $true },
+        @{ Expression = { $_.Name }; Descending = $true })
+}
+
+# Mirrors weekNumber() in app.js / pu_week_index() on the site (4-week schedule rotation).
+function Get-WeekIndex {
+    param([datetime]$Date)
+    $yearStart = Get-Date -Year $Date.Year -Month 1 -Day 1 -Hour 0 -Minute 0 -Second 0
+    $dayOfYear = ($Date.Date - $yearStart.Date).Days
+    $week = [int][Math]::Floor(($dayOfYear + [int]$yearStart.DayOfWeek) / 7)
+    if ([int]$yearStart.DayOfWeek -eq 0) { $week++ }
+    if ($week -eq 0) { return 0 }
+    return (($week - 1) % 4)
+}
+
+function Get-DayNumber {
+    param([datetime]$Date)
+    if ($Date.DayOfWeek -eq [System.DayOfWeek]::Sunday) { return 7 }
+    return [int]$Date.DayOfWeek
+}
+
+# ---------------------------------------------------------------------------------------------
+# Live progress, pause and cancel (shared with the window)
+# ---------------------------------------------------------------------------------------------
+
+# Sends a stage/copy update to the window (no-op in console mode).
+function Send-Progress {
+    param([string]$Type, [string]$Text = '')
+    if ($script:Control.ProgressCallback) {
+        try {
+            & $script:Control.ProgressCallback ([pscustomobject]@{ Type = $Type; Text = $Text; Control = $script:Control })
+        } catch { }
+    }
+}
+
+# Blocks while the user keeps "Пауза" pressed, pumping window messages so buttons still work.
+function Wait-UntilResumed {
+    if (-not $script:Control.PauseRequested) { return }
+    while ($script:Control.PauseRequested -and -not $script:Control.CancelRequested) {
+        if ($script:Control.Pump) {
+            try { & $script:Control.Pump } catch { }
+        }
+        Start-Sleep -Milliseconds 80
+    }
+}
+
+function Format-Duration {
+    param([double]$Seconds)
+    if ($Seconds -lt 0 -or $Seconds -gt 86400) { return '—' }
+    if ($Seconds -lt 60) { return ('{0:N0} с' -f $Seconds) }
+    $minutes = [Math]::Floor($Seconds / 60)
+    $rest = [Math]::Round($Seconds - $minutes * 60)
+    return ('{0:N0} мин {1:N0} с' -f $minutes, $rest)
+}
+
+# ---------------------------------------------------------------------------------------------
+# Copies, cleanup and playlists on the broadcasting PC
+# ---------------------------------------------------------------------------------------------
+
+# MD5 of a file (used by verifyHashes: true to compare a server file with the local copy).
+function Get-FileMd5 {
+    param([string]$Path)
+    $md5 = [System.Security.Cryptography.MD5]::Create()
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $hash = $md5.ComputeHash($stream)
+        return ([System.BitConverter]::ToString($hash)).Replace('-', '')
+    } finally {
+        if ($null -ne $stream) { $stream.Close(); $stream.Dispose() }
+        $md5.Dispose()
+    }
+}
+
+# --- MP3 duration (for #EXTINF in the m3u playlists) ---------------------------------------
+
+function Read-BigEndian32 {
+    param([byte[]]$Buffer, [int]$Pos)
+    return ([int64]$Buffer[$Pos] * 16777216 + [int64]$Buffer[$Pos + 1] * 65536 + [int64]$Buffer[$Pos + 2] * 256 + [int64]$Buffer[$Pos + 3])
+}
+
+# Decodes a Layer III frame header at $Pos: bitrate (kbps), sample rate, frame length (bytes), channels, MPEG version.
+function Get-Mp3FrameHeader {
+    param([byte[]]$Buffer, [int]$Pos)
+    if ($Pos + 4 -gt $Buffer.Length) { return $null }
+    $b0 = [int]$Buffer[$Pos]
+    $b1 = [int]$Buffer[$Pos + 1]
+    $b2 = [int]$Buffer[$Pos + 2]
+    $b3 = [int]$Buffer[$Pos + 3]
+    if ($b0 -ne 0xFF -or ($b1 -band 0xE0) -ne 0xE0) { return $null }
+    $versionBits = ($b1 -shr 3) -band 0x03   # 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5, 1 = reserved
+    $layerBits = ($b1 -shr 1) -band 0x03     # 1 = Layer III
+    if ($versionBits -eq 1 -or $layerBits -ne 1) { return $null }
+    $bitrateIndex = ($b2 -shr 4) -band 0x0F
+    $sampleIndex = ($b2 -shr 2) -band 0x03
+    $padding = ($b2 -shr 1) -band 0x01
+    if ($bitrateIndex -lt 1 -or $bitrateIndex -gt 14 -or $sampleIndex -eq 3) { return $null }
+    $isMpeg1 = ($versionBits -eq 3)
+    if ($isMpeg1) {
+        $table = @(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
+        $rates = @(44100, 48000, 32000)
+    } elseif ($versionBits -eq 2) {
+        $table = @(0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
+        $rates = @(22050, 24000, 16000)
+    } else {
+        $table = @(0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
+        $rates = @(11025, 12000, 8000)
+    }
+    $bitrate = $table[$bitrateIndex]
+    $sampleRate = $rates[$sampleIndex]
+    if ($bitrate -le 0 -or $sampleRate -le 0) { return $null }
+    if ($isMpeg1) { $length = [int][Math]::Floor(144 * $bitrate * 1000 / $sampleRate) + $padding }
+    else { $length = [int][Math]::Floor(72 * $bitrate * 1000 / $sampleRate) + $padding }
+    if ($length -lt 24) { return $null }
+    $channels = 2
+    if ((($b3 -shr 6) -band 0x03) -eq 3) { $channels = 1 }
+    $version = 1
+    if ($versionBits -eq 2) { $version = 2 }
+    elseif ($versionBits -eq 0) { $version = 25 }
+    return [pscustomobject]@{
+        Bitrate = $bitrate; SampleRate = $sampleRate; Length = $length; Channels = $channels; Version = $version
+    }
+}
+
+# Duration of an MP3 file in seconds (0 = unknown). Uses the Xing/Info/VBRI frame count when the
+# file has it, otherwise a CBR estimate from the average bitrate of the first frames - the same
+# approach as pu_analyze_mp3() on the site. Reads only the head and the tail of the file.
+function Get-Mp3Duration {
+    param([string]$Path)
+    $size = [int64](Get-Item -LiteralPath $Path).Length
+    if ($size -lt 1024) { return 0 }
+
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+
+        # ID3v2 tag at the start is not audio.
+        $audioStart = [int64]0
+        $head = New-Object byte[] 10
+        if ($stream.Read($head, 0, 10) -ge 10 -and $head[0] -eq 0x49 -and $head[1] -eq 0x44 -and $head[2] -eq 0x33) {
+            $tagSize = ([int]($head[6] -band 0x7F) -shl 21) -bor ([int]($head[7] -band 0x7F) -shl 14) -bor `
+                ([int]($head[8] -band 0x7F) -shl 7) -bor [int]($head[9] -band 0x7F)
+            $audioStart = 10 + $tagSize
+            if (($head[5] -band 0x10) -ne 0) { $audioStart += 10 }
+        }
+
+        # ID3v1 tag at the end (128 bytes) is not audio either.
+        $audioEnd = $size
+        if ($size - $audioStart -ge 128) {
+            [void]$stream.Seek(-128, [System.IO.SeekOrigin]::End)
+            $tail = New-Object byte[] 128
+            if ($stream.Read($tail, 0, 128) -eq 128 -and $tail[0] -eq 0x54 -and $tail[1] -eq 0x41 -and $tail[2] -eq 0x47) {
+                $audioEnd = $size - 128
+            }
+        }
+        $audioLength = $audioEnd - $audioStart
+        if ($audioLength -le 0) { return 0 }
+
+        $bufferSize = 524288
+        if ($audioLength -lt $bufferSize) { $bufferSize = [int]$audioLength }
+        $buffer = New-Object byte[] $bufferSize
+        [void]$stream.Seek($audioStart, [System.IO.SeekOrigin]::Begin)
+        $read = $stream.Read($buffer, 0, $bufferSize)
+        if ($read -lt 8) { return 0 }
+
+        $pos = 0
+        $frames = 0
+        $bitrateSum = 0
+        $sampleRate = 0
+        $firstPos = -1
+        $firstHeader = $null
+        while ($pos + 4 -le $read -and $frames -lt 48) {
+            if ($buffer[$pos] -ne 0xFF -or ($buffer[$pos + 1] -band 0xE0) -ne 0xE0) {
+                if ($firstPos -lt 0) { $pos++; continue }
+                break
+            }
+            $header = Get-Mp3FrameHeader $buffer $pos
+            if ($null -eq $header) {
+                if ($firstPos -lt 0) { $pos++; continue }
+                break
+            }
+            if ($firstPos -lt 0) { $firstPos = $pos; $firstHeader = $header }
+            $bitrateSum += $header.Bitrate
+            $sampleRate = $header.SampleRate
+            $frames++
+            $pos += $header.Length
+        }
+        if ($frames -lt 2) { return 0 }
+
+        $samplesPerFrame = 1152
+        if ($firstHeader.Version -ne 1) { $samplesPerFrame = 576 }
+        $sideInfo = 32
+        if ($firstHeader.Version -eq 1) {
+            if ($firstHeader.Channels -eq 1) { $sideInfo = 17 }
+        } else {
+            if ($firstHeader.Channels -eq 1) { $sideInfo = 9 } else { $sideInfo = 17 }
+        }
+
+        # VBR headers keep the exact frame count: "Xing" / "Info" and "VBRI".
+        $frameCount = [int64]0
+        $xingPos = $firstPos + 4 + $sideInfo
+        if ($xingPos + 12 -le $read) {
+            $isXing = ($buffer[$xingPos] -eq 0x58 -and $buffer[$xingPos + 1] -eq 0x69 -and $buffer[$xingPos + 2] -eq 0x6E -and $buffer[$xingPos + 3] -eq 0x67)
+            $isInfo = ($buffer[$xingPos] -eq 0x49 -and $buffer[$xingPos + 1] -eq 0x6E -and $buffer[$xingPos + 2] -eq 0x66 -and $buffer[$xingPos + 3] -eq 0x6F)
+            if ($isXing -or $isInfo) {
+                $flags = Read-BigEndian32 $buffer ($xingPos + 4)
+                if (($flags -band 1) -ne 0) { $frameCount = Read-BigEndian32 $buffer ($xingPos + 8) }
+            }
+        }
+        if ($frameCount -le 0) {
+            $vbriPos = $firstPos + 4 + 32
+            if ($vbriPos + 18 -le $read) {
+                if ($buffer[$vbriPos] -eq 0x56 -and $buffer[$vbriPos + 1] -eq 0x42 -and $buffer[$vbriPos + 2] -eq 0x52 -and $buffer[$vbriPos + 3] -eq 0x49) {
+                    $frameCount = Read-BigEndian32 $buffer ($vbriPos + 14)
+                }
+            }
+        }
+        if ($frameCount -gt 0 -and $sampleRate -gt 0) {
+            return [int][Math]::Round($frameCount * $samplesPerFrame / $sampleRate)
+        }
+
+        # No VBR header: audio bytes / average bitrate of the first frames.
+        $average = $bitrateSum / $frames
+        if ($average -le 0) { return 0 }
+        return [int][Math]::Round($audioLength * 8 / ($average * 1000))
+    } finally {
+        if ($null -ne $stream) { $stream.Close(); $stream.Dispose() }
+    }
+}
+
+# Duration of an episode for the playlist: the local copy (when it matches the server size)
+# first, then the server file. The result is cached on the episode object.
+function Get-EpisodeDuration {
+    param($Episode, [string]$Folder)
+    if ($null -ne $Episode.Duration -and [int]$Episode.Duration -gt 0) { return [int]$Episode.Duration }
+    $seconds = 0
+    $localPath = [System.IO.Path]::Combine($Folder, $Episode.Name)
+    $useLocal = $false
+    if (Test-PathSafe $localPath) {
+        try { $useLocal = ((Get-Item -LiteralPath $localPath).Length -eq [int64]$Episode.Size) } catch { }
+    }
+    if ($useLocal) {
+        try { $seconds = Get-Mp3Duration $localPath } catch { $seconds = 0 }
+    }
+    if ($seconds -le 0) {
+        try { $seconds = Get-Mp3Duration $Episode.SourcePath } catch { $seconds = 0 }
+    }
+    $Episode.Duration = $seconds
+    return $seconds
+}
+
+# Seconds -> "h:mm:ss" / "m:ss" for the window and the log.
+function Format-Mp3Time {
+    param([int]$Seconds)
+    if ($Seconds -le 0) { return '—' }
+    $hours = [Math]::Floor($Seconds / 3600)
+    $minutes = [Math]::Floor(($Seconds - $hours * 3600) / 60)
+    $secs = [int]($Seconds - $hours * 3600 - $minutes * 60)
+    if ($hours -gt 0) { return ('{0}:{1:00}:{2:00}' -f [int]$hours, [int]$minutes, $secs) }
+    return ('{0}:{1:00}' -f [int]$minutes, $secs)
+}
+
+# Copies the episode to the day folder in 1 MB chunks (progress, pause and cancel aware).
+# The file is copied to "<name>.part" and then renamed, so SAM never sees a half-written mix.
+function Copy-EpisodeFile {
+    param([string]$SourcePath, [string]$DestinationFolder, [switch]$Force, [switch]$DryRun)
+    $name = Split-Path -Leaf $SourcePath
+    $dest = [System.IO.Path]::Combine($DestinationFolder, $name)
+    $source = Get-Item -LiteralPath $SourcePath
+    if ((-not $Force) -and (Test-PathSafe $dest)) {
+        $existing = Get-Item -LiteralPath $dest
+        if ($existing.Length -eq $source.Length) {
+            # The file is already on this PC: no copy. Keep the server file date so the next
+            # comparison matches by name + size + date.
+            if (-not $DryRun) {
+                try {
+                    $delta = [Math]::Abs(($existing.LastWriteTimeUtc - $source.LastWriteTimeUtc).TotalSeconds)
+                    if ($delta -gt 120) { [System.IO.File]::SetLastWriteTimeUtc($dest, $source.LastWriteTimeUtc) }
+                } catch { }
+            }
+            return 'без изменений'
+        }
+    }
+    if ($DryRun) { return 'будет скопирован' }
+
+    $temp = $dest + '.part'
+    $total = [int64]$source.Length
+    $copied = [int64]0
+    $buffer = New-Object byte[] 1048576
+    $windowBytes = [int64]0
+    $lastTick = Get-Date
+    $in = $null
+    $out = $null
+
+    $script:Control.FileName = $name
+    $script:Control.FileTotal = $total
+    $script:Control.FileDone = [int64]0
+    $script:Control.SpeedBps = 0.0
+
+    try {
+        $in = [System.IO.File]::Open($SourcePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $out = [System.IO.File]::Create($temp)
+        while ($true) {
+            if ($script:Control.PauseRequested -or $script:Control.CancelRequested) { Wait-UntilResumed }
+            if ($script:Control.CancelRequested) {
+                $out.Close(); $out.Dispose(); $out = $null
+                $in.Close(); $in.Dispose(); $in = $null
+                if (Test-PathSafe $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+                return 'отменено'
+            }
+            $read = $in.Read($buffer, 0, $buffer.Length)
+            if ($read -le 0) { break }
+            $out.Write($buffer, 0, $read)
+            $copied += $read
+            $windowBytes += $read
+            $now = Get-Date
+            $elapsedMs = ($now - $lastTick).TotalMilliseconds
+            if ($elapsedMs -ge 250) {
+                $script:Control.SpeedBps = $windowBytes * 1000.0 / $elapsedMs
+                $windowBytes = [int64]0
+                $lastTick = $now
+            }
+            $script:Control.FileDone = $copied
+            $script:Control.OverallDone = $script:Control.FileBase + $copied
+            Send-Progress 'copy'
+        }
+        $out.Flush()
+        $out.Close(); $out.Dispose(); $out = $null
+        $in.Close(); $in.Dispose(); $in = $null
+        if (Test-PathSafe $dest) { Remove-Item -LiteralPath $dest -Force }
+        Move-Item -LiteralPath $temp -Destination $dest -Force
+        try { [System.IO.File]::SetLastWriteTimeUtc($dest, $source.LastWriteTimeUtc) } catch { }
+        $check = Get-Item -LiteralPath $dest
+        if ($check.Length -ne $source.Length) {
+            throw ('Размер копии не совпадает с оригиналом: ' + $dest)
+        }
+        $script:Control.SpeedBps = 0.0
+        $script:Control.FileDone = $total
+        $script:Control.OverallDone = $script:Control.FileBase + $total
+        Send-Progress 'copy'
+        return 'скопирован'
+    } finally {
+        if ($null -ne $out) { $out.Close(); $out.Dispose() }
+        if ($null -ne $in) { $in.Close(); $in.Dispose() }
+    }
+}
+
+# Deletes (or moves to oldMixesDir) mixes that are not needed for this day any more.
+function Remove-OldEpisodes {
+    param([string]$Folder, $RequiredNames, $UniqueShows, [string]$OldMixesDir, [bool]$KeepUnknown, [switch]$DryRun)
+    $removed = New-Object System.Collections.ArrayList
+    if (-not (Test-PathSafe $Folder)) { return $removed }
+    $files = @(Get-ChildItem -LiteralPath $Folder -Filter '*.mp3' -File -ErrorAction SilentlyContinue)
+    foreach ($file in $files) {
+        if ($RequiredNames -contains $file.Name) { continue }
+        if ($KeepUnknown) {
+            $title = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
+            $isKnown = $false
+            foreach ($show in $UniqueShows) {
+                if (Test-EpisodeMatchesShow $title $show $UniqueShows) { $isKnown = $true; break }
+            }
+            if (-not $isKnown) { continue }
+        }
+        if ($DryRun) {
+            [void]$removed.Add($file.Name)
+            continue
+        }
+        try {
+            if ($OldMixesDir -ne '') {
+                $dayName = Split-Path -Leaf $Folder
+                $targetDir = Join-Path $OldMixesDir $dayName
+                if (-not (Test-Path -LiteralPath $targetDir)) {
+                    New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+                }
+                Move-Item -LiteralPath $file.FullName -Destination (Join-Path $targetDir $file.Name) -Force
+            } else {
+                Remove-Item -LiteralPath $file.FullName -Force
+            }
+            [void]$removed.Add($file.Name)
+        } catch {
+            Write-Log ('Не удалось удалить ' + $file.FullName + ': ' + $_.Exception.Message) 'ERROR'
+        }
+    }
+    return $removed
+}
+
+function Write-M3uFile {
+    param([string]$Path, $Lines, [string]$Encoding, [switch]$DryRun)
+    $text = ($Lines -join "`r`n") + "`r`n"
+    if ($DryRun) { return }
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    if ($Encoding -eq 'ansi') {
+        [System.IO.File]::WriteAllText($Path, $text, [System.Text.Encoding]::Default)
+    } else {
+        [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($false)))
+    }
+}
+
+# Day folder on the broadcasting PC. Uses the configured name ("01 Monday"), but also finds an
+# existing folder of that day by its number prefix ("01 ...") or by the English day name, so a
+# slightly different spelling on disk (e.g. "02 Thuesday") keeps working.
+function Resolve-DayFolder {
+    param([string]$MixesRoot, $DayCfg)
+    $configuredName = [string]$DayCfg.folder
+    $configured = [System.IO.Path]::Combine($MixesRoot, $configuredName)
+    if (Test-PathSafe $configured) { return $configured }
+    if (-not (Test-PathSafe $MixesRoot)) { return $configured }
+
+    $prefix = ''
+    if ([string]$DayCfg.m3u -match '^(\d+)') { $prefix = $Matches[1] }
+    if ($prefix -eq '' -and $configuredName -match '^(\d+)') { $prefix = $Matches[1] }
+    $dayNames = @('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
+    $dayNumber = [int]$DayCfg.day
+    $dayName = ''
+    if ($dayNumber -ge 1 -and $dayNumber -le 7) { $dayName = $dayNames[$dayNumber - 1] }
+
+    $dirs = @()
+    try { $dirs = @(Get-ChildItem -LiteralPath $MixesRoot -Directory -ErrorAction SilentlyContinue) } catch { $dirs = @() }
+    $byName = $null
+    foreach ($dir in $dirs) {
+        $lower = $dir.Name.ToLowerInvariant()
+        if ($lower -eq $configuredName.ToLowerInvariant()) { return $dir.FullName }
+        if ($prefix -ne '' -and $lower.StartsWith($prefix)) { return $dir.FullName }
+        if ($null -eq $byName -and $dayName -ne '' -and $lower.Contains($dayName)) { $byName = $dir.FullName }
+    }
+    if ($null -ne $byName) { return $byName }
+    return $configured
+}
+
+# ---------------------------------------------------------------------------------------------
+# Main sync pass
+# ---------------------------------------------------------------------------------------------
+
+# Builds the work plan for the next 7 days: which shows play, which episode to use, what to copy.
+function Get-SyncPlan {
+    param($Cfg, $Shows, $UniqueShows, $Episodes)
+
+    $useRotation = [bool](Get-ConfigValue $Cfg 'schedule.useRotation' $true)
+    $keepPerShow = [int](Get-ConfigValue $Cfg 'keepPerShow' 1)
+    if ($keepPerShow -lt 1) { $keepPerShow = 1 }
+    $verifyHashes = [bool](Get-ConfigValue $Cfg 'verifyHashes' $false)
+    $mixesRoot = [string](Get-ConfigValue $Cfg 'target.mixesRoot' 'C:\SAM\Mixes')
+    $days = @(Get-ConfigValue $Cfg 'days' (New-DefaultDays))
+
+    $plan = [pscustomobject]@{
+        Days          = (New-Object System.Collections.ArrayList)
+        CopyCount     = 0
+        CopyBytes     = [int64]0
+        ExistingCount = 0
+    }
+
+    $today = (Get-Date).Date
+    for ($offset = 0; $offset -lt 7; $offset++) {
+        $date = $today.AddDays($offset)
+        $dayNumber = Get-DayNumber $date
+        $weekIndex = Get-WeekIndex $date
+        $dayCfg = @($days | Where-Object { [int]$_.day -eq $dayNumber }) | Select-Object -First 1
+        if ($null -eq $dayCfg) { continue }
+
+        $folder = Resolve-DayFolder -MixesRoot $mixesRoot -DayCfg $dayCfg
+        $dayShows = @($Shows | Where-Object {
+            $_.Day -eq $dayNumber -and ((-not $useRotation) -or $_.Weeks[$weekIndex] -eq '1')
+        } | Sort-Object -Property Time)
+
+        $dayPlan = [pscustomobject]@{
+            DayCfg = $dayCfg
+            Name   = [System.IO.Path]::GetFileName($folder)
+            Date   = $date
+            Folder = $folder
+            Shows  = (New-Object System.Collections.ArrayList)
+        }
+        foreach ($show in $dayShows) {
+            $candidates = @($Episodes | Where-Object { Test-EpisodeMatchesShow $_.Title $show $UniqueShows })
+            $keep = @()
+            if ($candidates.Count -gt 0) {
+                $keep = @((Get-NewestFirst $candidates) | Select-Object -First $keepPerShow)
+            }
+            $showPlan = [pscustomobject]@{
+                Time      = $show.Time
+                Title     = $show.Title
+                Author    = $show.Author
+                Name      = (($show.Author + ' - ' + $show.Title).Trim(' ', '-'))
+                Keep      = $keep
+                NeedsCopy = (New-Object System.Collections.ArrayList)
+            }
+            foreach ($episode in $keep) {
+                $dest = [System.IO.Path]::Combine($folder, $episode.Name)
+                $needsCopy = $true
+                if (Test-PathSafe $dest) {
+                    try {
+                        $existing = Get-Item -LiteralPath $dest
+                        if ($existing.Length -eq $episode.Size) {
+                            $needsCopy = $false
+                            if ($verifyHashes) {
+                                # Full check: the local copy must be byte-identical to the server file.
+                                if ((Get-FileMd5 $episode.SourcePath) -ne (Get-FileMd5 $dest)) { $needsCopy = $true }
+                            }
+                        }
+                    } catch { }
+                }
+                if ($needsCopy) {
+                    $plan.CopyCount++
+                    $plan.CopyBytes += [int64]$episode.Size
+                } else {
+                    $plan.ExistingCount++
+                }
+                [void]$showPlan.NeedsCopy.Add($needsCopy)
+            }
+            [void]$dayPlan.Shows.Add($showPlan)
+        }
+        [void]$plan.Days.Add($dayPlan)
+    }
+    return $plan
+}
+
+function Invoke-MixSync {
+    param($Cfg, [switch]$DryRun)
+
+    $report = [pscustomobject]@{
+        Started   = (Get-Date)
+        Finished  = $null
+        Rows      = (New-Object System.Collections.ArrayList)
+        Copied    = 0
+        Removed   = 0
+        Unchanged = 0
+        Playlists = 0
+        Errors    = 0
+        Cancelled = $false
+        Summary   = ''
+    }
+
+    Send-Progress 'stage' 'Чтение расписания и списка выпусков с сервера...'
+
+    $shows = Get-Schedule $Cfg
+    $uniqueShows = Get-UniqueShows $shows
+    $mainIndex = Get-MainIndex $Cfg
+    $episodes = Get-Episodes $Cfg $mainIndex
+    Write-Log ('Расписание: {0} миксшоу; на сервере найдено выпусков: {1}' -f $shows.Count, $episodes.Count)
+
+    $keepUnknown = [bool](Get-ConfigValue $Cfg 'keepUnknownFiles' $false)
+    $oldMixesDir = [string](Get-ConfigValue $Cfg 'oldMixesDir' '')
+    $extInf = [string](Get-ConfigValue $Cfg 'extInf' -1)
+    $durationInM3u = [bool](Get-ConfigValue $Cfg 'durationInM3u' $true)
+    $m3uEncoding = [string](Get-ConfigValue $Cfg 'm3uEncoding' 'utf8')
+    $mixesRoot = [string](Get-ConfigValue $Cfg 'target.mixesRoot' 'C:\SAM\Mixes')
+    $m3uDir = [string](Get-ConfigValue $Cfg 'target.m3uDir' '')
+
+    if ($mixesRoot -eq '') { throw 'В настройках не задана папка миксов (target.mixesRoot).' }
+    if (-not $DryRun -and -not (Test-PathSafe $mixesRoot)) {
+        try {
+            New-Item -ItemType Directory -Path $mixesRoot -Force | Out-Null
+        } catch {
+            throw ('Папка миксов недоступна: ' + $mixesRoot + ' (' + $_.Exception.Message + ')')
+        }
+    }
+
+    Send-Progress 'stage' 'Сверка файлов: что уже есть на вещающем ПК, что нужно забрать с сервера...'
+    $plan = Get-SyncPlan $Cfg $shows $uniqueShows $episodes
+    Write-Log ('Сверка с ПК: уже есть {0} файл(ов) — не копируются; нужно забрать с сервера {1} ({2:N1} МБ)' -f `
+        $plan.ExistingCount, $plan.CopyCount, ($plan.CopyBytes / 1MB))
+
+    $script:Control.FileCount = $plan.CopyCount
+    $script:Control.FileIndex = 0
+    $script:Control.OverallTotal = $plan.CopyBytes
+    $script:Control.OverallDone = [int64]0
+    $script:Control.FileBase = [int64]0
+    $script:Control.SpeedBps = 0.0
+    Send-Progress 'copy'
+
+    $cancelled = $false
+    foreach ($dayPlan in $plan.Days) {
+        if ($script:Control.CancelRequested) { $cancelled = $true; break }
+        $dayCfg = $dayPlan.DayCfg
+        $folder = $dayPlan.Folder
+        $date = $dayPlan.Date
+        $dayShows = $dayPlan.Shows
+        $dayName = [string]$dayPlan.Name
+        if ($dayName -eq '') { $dayName = [string]$dayCfg.folder }
+
+        Send-Progress 'stage' ('{0} ({1}): шоу по расписанию — {2}' -f $dayName, $date.ToString('dd.MM'), $dayShows.Count)
+
+        if (-not $DryRun -and -not (Test-PathSafe $folder)) {
+            New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        }
+
+        $required = New-Object System.Collections.ArrayList
+        $playlist = New-Object System.Collections.ArrayList
+        $playlistSeconds = 0
+        [void]$playlist.Add('#EXTM3U')
+
+        foreach ($showPlan in $dayShows) {
+            if ($script:Control.CancelRequested) { $cancelled = $true; break }
+            $showName = $showPlan.Name
+            if ($showPlan.Keep.Count -eq 0) {
+                Write-Log ('{0} {1}: {2} — выпусков на сайте нет' -f $dayName, $showPlan.Time, $showName) 'WARN'
+                [void]$report.Rows.Add([pscustomobject]@{ Day = $dayName; Time = $showPlan.Time; Show = $showName; Episode = ''; Status = 'нет выпуска на сайте'; Duration = '' })
+                continue
+            }
+            $statusText = ''
+            $keepIndex = -1
+            foreach ($episode in $showPlan.Keep) {
+                $keepIndex++
+                if ($script:Control.CancelRequested) { $cancelled = $true; break }
+                if ($required -notcontains $episode.Name) { [void]$required.Add($episode.Name) }
+                $needsCopy = $false
+                if ($keepIndex -lt $showPlan.NeedsCopy.Count) { $needsCopy = [bool]$showPlan.NeedsCopy[$keepIndex] }
+                if ($needsCopy -and -not $DryRun) {
+                    $script:Control.FileIndex++
+                    $script:Control.FileBase = $script:Control.OverallDone
+                    $script:Control.SpeedBps = 0.0
+                    Send-Progress 'copy'
+                    Write-Log ('Загрузка с сервера {0} из {1}: {2} ({3:N1} МБ)' -f $script:Control.FileIndex, $script:Control.FileCount, $episode.Name, ($episode.Size / 1MB))
+                }
+                try {
+                    $status = Copy-EpisodeFile -SourcePath $episode.SourcePath -DestinationFolder $folder -Force:$needsCopy -DryRun:$DryRun
+                } catch {
+                    $status = 'ошибка: ' + $_.Exception.Message
+                    $report.Errors++
+                    Write-Log ('{0}: не удалось скопировать {1}: {2}' -f $dayName, $episode.Name, $_.Exception.Message) 'ERROR'
+                }
+                if ($status -eq 'отменено') {
+                    $cancelled = $true
+                    [void]$report.Rows.Add([pscustomobject]@{ Day = $dayName; Time = $showPlan.Time; Show = $showName; Episode = $episode.Name; Status = 'отменено'; Duration = '' })
+                    break
+                }
+                $displayStatus = $status
+                if ($status -eq 'без изменений') { $displayStatus = 'уже есть на ПК' }
+                elseif ($status -eq 'будет скопирован') { $displayStatus = 'нужно скачать' }
+                if ($status -eq 'скопирован') { $report.Copied++ }
+                elseif ($status -eq 'без изменений') {
+                    $report.Unchanged++
+                    if ($needsCopy) { $script:Control.OverallDone = $script:Control.FileBase + [int64]$episode.Size }
+                }
+                $episodeSeconds = 0
+                try { $episodeSeconds = Get-EpisodeDuration $episode $folder } catch { $episodeSeconds = 0 }
+                if ($statusText -ne '') { $statusText += '; ' }
+                $statusText += $displayStatus
+                [void]$report.Rows.Add([pscustomobject]@{
+                    Day = $dayName; Time = $showPlan.Time; Show = $showName; Episode = $episode.Name;
+                    Status = $displayStatus; Duration = (Format-Mp3Time $episodeSeconds)
+                })
+            }
+            if ($cancelled) { break }
+            $newest = $showPlan.Keep[0]
+            $newestSeconds = 0
+            try { $newestSeconds = Get-EpisodeDuration $newest $folder } catch { $newestSeconds = 0 }
+            $extInfValue = $extInf
+            if ($durationInM3u -and $newestSeconds -gt 0) { $extInfValue = [string]$newestSeconds }
+            $playlistSeconds += $newestSeconds
+            Write-Log ('{0} {1}: {2} -> {3} ({4}; {5})' -f $dayName, $showPlan.Time, $showName, $newest.Name, $statusText, (Format-Mp3Time $newestSeconds))
+            [void]$playlist.Add(('#EXTINF:{0},{1}' -f $extInfValue, $newest.Title))
+            [void]$playlist.Add((Join-Path $folder $newest.Name))
+        }
+        if ($cancelled) { break }
+
+        Send-Progress 'stage' ('{0}: сверка старых миксов и обновление плейлиста...' -f $dayName)
+        $removedNames = Remove-OldEpisodes -Folder $folder -RequiredNames $required -UniqueShows $uniqueShows `
+            -OldMixesDir $oldMixesDir -KeepUnknown $keepUnknown -DryRun:$DryRun
+        foreach ($removedName in $removedNames) {
+            $report.Removed++
+            $verb = 'удалён'
+            if ($DryRun) { $verb = 'будет удалён' }
+            elseif ($oldMixesDir -ne '') { $verb = 'перенесён в архив' }
+            Write-Log ('{0}: {1} старый микс {2}' -f $dayName, $verb, $removedName)
+            [void]$report.Rows.Add([pscustomobject]@{ Day = $dayName; Time = ''; Show = ''; Episode = $removedName; Status = $verb + ' (старый)' })
+        }
+
+        if ($m3uDir -ne '' -and [string]$dayCfg.m3u -ne '') {
+            $m3uPath = Join-Path $m3uDir $dayCfg.m3u
+            try {
+                Write-M3uFile -Path $m3uPath -Lines $playlist -Encoding $m3uEncoding -DryRun:$DryRun
+                $report.Playlists++
+                Write-Log ('Плейлист обновлён: {0} (позиций {1}, общее время {2})' -f $m3uPath, [int](($playlist.Count - 1) / 2), (Format-Mp3Time $playlistSeconds))
+            } catch {
+                $report.Errors++
+                Write-Log ('Не удалось записать плейлист ' + $m3uPath + ': ' + $_.Exception.Message) 'ERROR'
+            }
+        }
+    }
+
+    $report.Finished = Get-Date
+    $report.Cancelled = $cancelled
+    $mode = ''
+    if ($DryRun) { $mode = ' (предпросмотр)' }
+    if ($cancelled) { $mode += ' — ОТМЕНЕНО пользователем' }
+    $report.Summary = ('Скачано с сервера: {0}, уже было на ПК: {1}, удалено старых: {2}, плейлистов обновлено: {3}, ошибок: {4}{5}' -f `
+        $report.Copied, $report.Unchanged, $report.Removed, $report.Playlists, $report.Errors, $mode)
+    Send-Progress 'stage' $report.Summary
+    Write-Log $report.Summary
+    return $report
+}
+
+# Single pass under the single-instance lock.
+function Invoke-SyncSafe {
+    param($Cfg, [switch]$DryRun)
+    $lockPath = Get-LockFilePath $Cfg
+    $lock = Enter-SyncLock -Path $lockPath -TimeoutSeconds 60
+    if ($null -eq $lock) {
+        Write-Log 'Синхронизация уже выполняется в другом процессе — пропуск.' 'WARN'
+        return $null
+    }
+    try {
+        return (Invoke-MixSync -Cfg $Cfg -DryRun:$DryRun)
+    } catch {
+        Write-Log ('Ошибка синхронизации: ' + $_.Exception.Message) 'ERROR'
+        throw
+    } finally {
+        Exit-SyncLock $lock
+    }
+}
+
+# ---------------------------------------------------------------------------------------------
+# Windows integration: daily 18:00 task, autostart at logon
+# ---------------------------------------------------------------------------------------------
+
+function Get-NextRunTime {
+    param([string]$TimeText)
+    $parsed = [datetime]::MinValue
+    $ok = [datetime]::TryParseExact($TimeText.Trim(), 'HH:mm', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)
+    if (-not $ok) { $parsed = (Get-Date).Date.AddHours(18) }
+    $now = Get-Date
+    $next = Get-Date -Year $now.Year -Month $now.Month -Day $now.Day -Hour $parsed.Hour -Minute $parsed.Minute -Second 0 -Millisecond 0
+    if ($next -le $now) { $next = $next.AddDays(1) }
+    return $next
+}
+
+function Get-ScriptCommandLine {
+    param([string]$ExtraArgs = '')
+    $cmd = 'powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $PSCommandPath + '"'
+    if ($script:ConfigPath -ne (Join-Path $script:AppDir 'mixsync.config.json')) {
+        $cmd += ' -ConfigPath "' + $script:ConfigPath + '"'
+    }
+    if ($ExtraArgs -ne '') { $cmd += ' ' + $ExtraArgs }
+    return $cmd
+}
+
+# Registers/updates the Windows Task Scheduler job: every day at 18:00, one headless pass.
+function Register-DailyTask {
+    param([string]$TimeText)
+    $taskName = 'LugaRadioMixSync'
+    $command = Get-ScriptCommandLine '-RunOnce'
+    # schtasks strips plain quotes, so they are passed escaped (\"...\") to keep paths with spaces working.
+    $escaped = $command.Replace('"', '\"')
+    $output = & schtasks.exe /Create /TN $taskName /TR $escaped /SC DAILY /ST $TimeText /F 2>&1
+    $ok = ($LASTEXITCODE -eq 0)
+    return [pscustomobject]@{ Ok = $ok; Output = (($output | Out-String).Trim()); Command = $command }
+}
+
+function Test-DailyTask {
+    param()
+    $output = & schtasks.exe /Query /TN 'LugaRadioMixSync' 2>&1
+    return ($LASTEXITCODE -eq 0)
+}
+
+# Windows autostart (logon): HKCU\...\Run value "LugaRadioMixSync" starts this window
+# without a console window. No admin rights needed.
+function Get-AutostartCommand {
+    param()
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $value = Get-ItemProperty -Path $key -Name 'LugaRadioMixSync' -ErrorAction SilentlyContinue
+    if ($null -eq $value) { return '' }
+    return [string]$value.LugaRadioMixSync
+}
+
+function Test-Autostart {
+    param()
+    return ((Get-AutostartCommand) -ne '')
+}
+
+# True when autostart is on, but points to another copy of the script (the folder was moved).
+function Test-AutostartStale {
+    param()
+    $current = Get-AutostartCommand
+    if ($current -eq '') { return $false }
+    return ($current -ne (Get-ScriptCommandLine ''))
+}
+
+function Set-Autostart {
+    param([bool]$Enabled)
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    if ($Enabled) {
+        Set-ItemProperty -Path $key -Name 'LugaRadioMixSync' -Value (Get-ScriptCommandLine '')
+    } else {
+        Remove-ItemProperty -Path $key -Name 'LugaRadioMixSync' -ErrorAction SilentlyContinue
+    }
+    return ((Test-Autostart) -eq $Enabled)
+}
+
+# ---------------------------------------------------------------------------------------------
+# GUI
+# ---------------------------------------------------------------------------------------------
+
+function Show-Gui {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+
+    $config = $script:Config
+    $dailyTime = [string](Get-ConfigValue $config 'dailyTime' '18:00')
+    $mixesRoot = [string](Get-ConfigValue $config 'target.mixesRoot' 'C:\SAM\Mixes')
+    $m3uDir = [string](Get-ConfigValue $config 'target.m3uDir' '')
+    $runOnStart = [bool](Get-ConfigValue $config 'runOnStart' $true)
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'LUGA RADIO — синхронизация миксов для SAM'
+    $form.Size = New-Object System.Drawing.Size(1180, 760)
+    $form.MinimumSize = New-Object System.Drawing.Size(1020, 580)
+    $form.StartPosition = 'CenterScreen'
+    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+
+    $top = New-Object System.Windows.Forms.Panel
+    $top.Dock = 'Top'
+    $top.Height = 164
+
+    $lblTitle = New-Object System.Windows.Forms.Label
+    $lblTitle.Text = 'Свежие миксы с сайта → ' + $mixesRoot
+    $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $lblTitle.AutoSize = $true
+    $lblTitle.Location = New-Object System.Drawing.Point(14, 10)
+    $top.Controls.Add($lblTitle)
+
+    $lblLast = New-Object System.Windows.Forms.Label
+    $lblLast.Text = 'Последнее обновление: —'
+    $lblLast.AutoSize = $true
+    $lblLast.Location = New-Object System.Drawing.Point(16, 38)
+    $top.Controls.Add($lblLast)
+
+    $lblNext = New-Object System.Windows.Forms.Label
+    $lblNext.Text = 'Следующее автообновление: —'
+    $lblNext.AutoSize = $true
+    $lblNext.Location = New-Object System.Drawing.Point(16, 58)
+    $top.Controls.Add($lblNext)
+
+    $lblAction = New-Object System.Windows.Forms.Label
+    $lblAction.Text = 'Готово к работе. Нажмите «Обновить сейчас».'
+    $lblAction.AutoSize = $false
+    $lblAction.AutoEllipsis = $true
+    $lblAction.Width = 1060
+    $lblAction.Height = 20
+    $lblAction.Location = New-Object System.Drawing.Point(16, 82)
+    $lblAction.ForeColor = [System.Drawing.Color]::FromArgb(20, 60, 130)
+    $top.Controls.Add($lblAction)
+
+    $progressBar = New-Object System.Windows.Forms.ProgressBar
+    $progressBar.Location = New-Object System.Drawing.Point(16, 106)
+    $progressBar.Size = New-Object System.Drawing.Size(460, 18)
+    $progressBar.Minimum = 0
+    $progressBar.Maximum = 100
+    $progressBar.Value = 0
+    $top.Controls.Add($progressBar)
+
+    $lblDetails = New-Object System.Windows.Forms.Label
+    $lblDetails.Text = ''
+    $lblDetails.AutoSize = $true
+    $lblDetails.Location = New-Object System.Drawing.Point(490, 108)
+    $top.Controls.Add($lblDetails)
+
+    $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
+    $buttons.Dock = 'Bottom'
+    $buttons.Height = 40
+    $buttons.FlowDirection = 'RightToLeft'
+    $buttons.WrapContents = $false
+    $buttons.Padding = New-Object System.Windows.Forms.Padding(0, 4, 10, 0)
+    $top.Controls.Add($buttons)
+
+    $btnUpdate = New-Object System.Windows.Forms.Button
+    $btnUpdate.Text = 'Обновить сейчас'
+    $btnUpdate.Width = 130
+    $btnUpdate.Height = 30
+    $btnUpdate.Margin = New-Object System.Windows.Forms.Padding(3, 3, 8, 3)
+    $buttons.Controls.Add($btnUpdate)
+
+    $btnPause = New-Object System.Windows.Forms.Button
+    $btnPause.Text = 'Пауза'
+    $btnPause.Width = 90
+    $btnPause.Height = 30
+    $btnPause.Margin = New-Object System.Windows.Forms.Padding(3, 3, 3, 3)
+    $btnPause.Enabled = $false
+    $buttons.Controls.Add($btnPause)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = 'Отмена'
+    $btnCancel.Width = 90
+    $btnCancel.Height = 30
+    $btnCancel.Margin = New-Object System.Windows.Forms.Padding(3, 3, 8, 3)
+    $btnCancel.Enabled = $false
+    $buttons.Controls.Add($btnCancel)
+
+    $chkDry = New-Object System.Windows.Forms.CheckBox
+    $chkDry.Text = 'Предпросмотр'
+    $chkDry.AutoSize = $true
+    $chkDry.Margin = New-Object System.Windows.Forms.Padding(3, 8, 3, 3)
+    $buttons.Controls.Add($chkDry)
+
+    $btnMixes = New-Object System.Windows.Forms.Button
+    $btnMixes.Text = 'Папка миксов'
+    $btnMixes.Width = 110
+    $btnMixes.Height = 30
+    $btnMixes.Margin = New-Object System.Windows.Forms.Padding(3, 3, 3, 3)
+    $buttons.Controls.Add($btnMixes)
+
+    $btnM3u = New-Object System.Windows.Forms.Button
+    $btnM3u.Text = 'Папка m3u'
+    $btnM3u.Width = 95
+    $btnM3u.Height = 30
+    $btnM3u.Margin = New-Object System.Windows.Forms.Padding(3, 3, 3, 3)
+    $buttons.Controls.Add($btnM3u)
+
+    $btnTask = New-Object System.Windows.Forms.Button
+    $btnTask.Text = 'Задание 18:00'
+    $btnTask.Width = 120
+    $btnTask.Height = 30
+    $btnTask.Margin = New-Object System.Windows.Forms.Padding(3, 3, 3, 3)
+    $buttons.Controls.Add($btnTask)
+
+    $btnAuto = New-Object System.Windows.Forms.Button
+    $btnAuto.Text = 'В автозагрузку Windows'
+    $btnAuto.Width = 185
+    $btnAuto.Height = 30
+    $btnAuto.Margin = New-Object System.Windows.Forms.Padding(3, 3, 3, 3)
+    $buttons.Controls.Add($btnAuto)
+
+    $toolTip = New-Object System.Windows.Forms.ToolTip
+    $toolTip.SetToolTip($btnAuto, "Запускать это окно при входе в Windows (ветка HKCU\Software\Microsoft\Windows\CurrentVersion\Run, имя LugaRadioMixSync).`nПовторное нажатие убирает окно из автозагрузки.")
+
+    $listView = New-Object System.Windows.Forms.ListView
+    $listView.Dock = 'Fill'
+    $listView.View = 'Details'
+    $listView.FullRowSelect = $true
+    $listView.GridLines = $true
+    $listView.HideSelection = $false
+    $listView.Columns.Add('День', 90) | Out-Null
+    $listView.Columns.Add('Время', 55) | Out-Null
+    $listView.Columns.Add('Шоу', 230) | Out-Null
+    $listView.Columns.Add('Выпуск', 310) | Out-Null
+    $listView.Columns.Add('Длит.', 60) | Out-Null
+    $listView.Columns.Add('Статус', 240) | Out-Null
+
+    $logBox = New-Object System.Windows.Forms.TextBox
+    $logBox.Dock = 'Bottom'
+    $logBox.Multiline = $true
+    $logBox.ReadOnly = $true
+    $logBox.ScrollBars = 'Vertical'
+    $logBox.Height = 200
+    $logBox.Font = New-Object System.Drawing.Font('Consolas', 8.25)
+    $logBox.BackColor = [System.Drawing.Color]::White
+
+    $form.Controls.Add($listView)
+    $form.Controls.Add($logBox)
+    $form.Controls.Add($top)
+
+    $script:Busy = $false
+    $script:NextRun = Get-NextRunTime $dailyTime
+
+    function Append-UiLog {
+        param([string]$Line)
+        $logBox.AppendText($Line + [Environment]::NewLine)
+    }
+
+    $script:LogCallback = { param($Line) Append-UiLog $Line }
+
+    function Set-Busy {
+        param([bool]$Value)
+        $script:Busy = $Value
+        $btnUpdate.Enabled = -not $Value
+        $btnTask.Enabled = -not $Value
+        $chkDry.Enabled = -not $Value
+        $btnPause.Enabled = $Value
+        $btnCancel.Enabled = $Value
+        if (-not $Value) { $btnPause.Text = 'Пауза' }
+    }
+
+    function Update-Countdown {
+        if ($null -eq $script:NextRun) { return }
+        $left = $script:NextRun - (Get-Date)
+        if ($left.TotalSeconds -lt 0) { $left = [TimeSpan]::Zero }
+        $rest = '{0:00}:{1:00}:{2:00}' -f [int]$left.TotalHours, $left.Minutes, $left.Seconds
+        $lblNext.Text = ('Следующее автообновление: {0} (через {1})' -f $script:NextRun.ToString('dd.MM HH:mm'), $rest)
+    }
+
+    function Fill-ListView {
+        param($Report)
+        $listView.BeginUpdate()
+        $listView.Items.Clear()
+        if ($null -ne $Report) {
+            foreach ($row in $Report.Rows) {
+                $item = New-Object System.Windows.Forms.ListViewItem([string]$row.Day)
+                [void]$item.SubItems.Add([string]$row.Time)
+                [void]$item.SubItems.Add([string]$row.Show)
+                [void]$item.SubItems.Add([string]$row.Episode)
+                [void]$item.SubItems.Add([string]$row.Duration)
+                [void]$item.SubItems.Add([string]$row.Status)
+                if ([string]$row.Status -like 'скопирован*') { $item.BackColor = [System.Drawing.Color]::FromArgb(232, 248, 232) }
+                elseif ([string]$row.Status -like 'ошибка*') { $item.BackColor = [System.Drawing.Color]::FromArgb(253, 232, 232) }
+                elseif ([string]$row.Status -like 'нет выпуска*') { $item.BackColor = [System.Drawing.Color]::FromArgb(255, 248, 220) }
+                elseif ([string]$row.Status -like 'уже есть*') { $item.BackColor = [System.Drawing.Color]::FromArgb(236, 243, 252) }
+                elseif ([string]$row.Status -like 'отменено*') { $item.BackColor = [System.Drawing.Color]::FromArgb(255, 240, 224) }
+                [void]$listView.Items.Add($item)
+            }
+        }
+        $listView.EndUpdate()
+    }
+
+    # Live progress from the sync engine: stage messages, per-file copy progress, speed and ETA.
+    $script:Control.ProgressCallback = {
+        param($Info)
+        $control = $Info.Control
+        if ($Info.Type -eq 'stage') {
+            if ([string]$Info.Text -ne '') {
+                $lblAction.Text = [string]$Info.Text
+                Append-UiLog ('    ' + [string]$Info.Text)
+            }
+            [System.Windows.Forms.Application]::DoEvents()
+            return
+        }
+        if ($Info.Type -eq 'copy') {
+            $percent = 0
+            if ($control.OverallTotal -gt 0) {
+                $percent = [int][Math]::Floor($control.OverallDone * 100 / $control.OverallTotal)
+            }
+            if ($percent -lt 0) { $percent = 0 }
+            if ($percent -gt 100) { $percent = 100 }
+            if ($control.FileIndex -gt 0 -and [string]$control.FileName -ne '') {
+                $lblAction.Text = ('Загрузка с сервера {0} из {1}: {2}' -f $control.FileIndex, $control.FileCount, $control.FileName)
+            }
+            $progressBar.Value = $percent
+            $details = ('{0:N1} / {1:N1} МБ ({2}%)' -f ($control.OverallDone / 1MB), ($control.OverallTotal / 1MB), $percent)
+            if ($control.SpeedBps -gt 0) {
+                $details += ('  ·  {0:N1} МБ/с' -f ($control.SpeedBps / 1MB))
+                $leftSeconds = ($control.OverallTotal - $control.OverallDone) / $control.SpeedBps
+                $details += ('  ·  осталось ~' + (Format-Duration $leftSeconds))
+            }
+            if ($control.PauseRequested) { $details += '  ·  ПАУЗА' }
+            $lblDetails.Text = $details
+            [System.Windows.Forms.Application]::DoEvents()
+        }
+    }
+    $script:Control.Pump = { [System.Windows.Forms.Application]::DoEvents() }
+
+    function Invoke-UiSync {
+        param([bool]$DryRun)
+        if ($script:Busy) { return }
+        $script:Control.PauseRequested = $false
+        $script:Control.CancelRequested = $false
+        $script:Control.FileIndex = 0
+        $script:Control.FileCount = 0
+        $script:Control.FileName = ''
+        $script:Control.FileBase = [int64]0
+        $script:Control.FileDone = [int64]0
+        $script:Control.FileTotal = [int64]0
+        $script:Control.OverallDone = [int64]0
+        $script:Control.OverallTotal = [int64]0
+        $script:Control.SpeedBps = 0.0
+        $progressBar.Value = 0
+        $lblDetails.Text = ''
+        $lblAction.Text = 'Подготовка...'
+        Set-Busy $true
+        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+        $suffix = ''
+        if ($DryRun) { $suffix = ' (предпросмотр)' }
+        try {
+            Append-UiLog ('--- Запуск синхронизации {0}{1}' -f (Get-Date).ToString('dd.MM.yyyy HH:mm:ss'), $suffix)
+            $report = Invoke-SyncSafe -Cfg $config -DryRun:$DryRun
+            if ($null -ne $report) {
+                Fill-ListView $report
+                $script:LastRun = $report.Finished
+                $lblLast.Text = ('Последнее обновление: {0} — {1}' -f $report.Finished.ToString('dd.MM.yyyy HH:mm:ss'), $report.Summary)
+                $lblAction.Text = $report.Summary
+                if (-not $report.Cancelled) { $progressBar.Value = 100 }
+            } else {
+                $lblAction.Text = 'Синхронизация уже выполняется в другом процессе.'
+            }
+        } catch {
+            Append-UiLog ('ОШИБКА: ' + $_.Exception.Message)
+            $lblAction.Text = 'Ошибка: ' + $_.Exception.Message
+            [System.Windows.Forms.MessageBox]::Show(('Ошибка синхронизации:' + [Environment]::NewLine + $_.Exception.Message), 'LUGA RADIO MixSync', 'OK', 'Warning') | Out-Null
+        } finally {
+            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+            Set-Busy $false
+            $script:NextRun = Get-NextRunTime $dailyTime
+            Update-Countdown
+        }
+    }
+
+    $btnUpdate.Add_Click({ Invoke-UiSync ([bool]$chkDry.Checked) })
+
+    $btnPause.Add_Click({
+        if (-not $script:Busy) { return }
+        $script:Control.PauseRequested = -not $script:Control.PauseRequested
+        if ($script:Control.PauseRequested) {
+            $btnPause.Text = 'Продолжить'
+            Append-UiLog '    ПАУЗА: загрузка приостановлена, нажмите «Продолжить».'
+        } else {
+            $btnPause.Text = 'Пауза'
+            Append-UiLog '    Продолжение загрузки.'
+        }
+    })
+
+    $btnCancel.Add_Click({
+        if (-not $script:Busy) { return }
+        $script:Control.CancelRequested = $true
+        $script:Control.PauseRequested = $false
+        $btnPause.Text = 'Пауза'
+        $btnCancel.Enabled = $false
+        Append-UiLog '    Отмена операции...'
+    })
+
+    $btnMixes.Add_Click({
+        if (Test-PathSafe $mixesRoot) {
+            Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $mixesRoot + '"')
+        } else {
+            [System.Windows.Forms.MessageBox]::Show('Папка не найдена: ' + $mixesRoot, 'LUGA RADIO MixSync', 'OK', 'Warning') | Out-Null
+        }
+    })
+
+    $btnM3u.Add_Click({
+        if ($m3uDir -ne '' -and (Test-PathSafe $m3uDir)) {
+            Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $m3uDir + '"')
+        } else {
+            [System.Windows.Forms.MessageBox]::Show('Папка m3u не найдена: ' + $m3uDir, 'LUGA RADIO MixSync', 'OK', 'Warning') | Out-Null
+        }
+    })
+
+    $btnTask.Add_Click({
+        try {
+            $result = Register-DailyTask -TimeText $dailyTime
+            if ($result.Ok) {
+                Append-UiLog ('Задание Планировщика "LugaRadioMixSync" создано: ежедневно в ' + $dailyTime + ', запуск без окна (-RunOnce)')
+                [System.Windows.Forms.MessageBox]::Show('Задание создано: каждый день в ' + $dailyTime + '.' + [Environment]::NewLine +
+                    'Окно программы можно закрыть — Windows будет запускать синхронизацию сам.',
+                    'Планировщик Windows', 'OK', 'Information') | Out-Null
+            } else {
+                Append-UiLog ('Не удалось создать задание: ' + $result.Output)
+                [System.Windows.Forms.MessageBox]::Show($result.Output, 'Планировщик Windows', 'OK', 'Warning') | Out-Null
+            }
+        } catch {
+            Append-UiLog ('Ошибка Планировщика: ' + $_.Exception.Message)
+        }
+    })
+
+    $btnAuto.Add_Click({
+        $enable = -not (Test-Autostart)
+        try {
+            [void](Set-Autostart -Enabled $enable)
+        } catch {
+            Append-UiLog ('Не удалось изменить автозагрузку: ' + $_.Exception.Message)
+        }
+        if (Test-Autostart) {
+            $btnAuto.Text = 'Убрать из автозагрузки'
+            Append-UiLog 'Окно добавлено в автозагрузку Windows (HKCU\...\Run\LugaRadioMixSync): будет открываться при входе в систему.'
+        } else {
+            $btnAuto.Text = 'В автозагрузку Windows'
+            Append-UiLog 'Окно убрано из автозагрузки Windows.'
+        }
+    })
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = 15000
+    $timer.Add_Tick({
+        Update-Countdown
+        if (-not $script:Busy -and $null -ne $script:NextRun -and (Get-Date) -ge $script:NextRun) {
+            $script:NextRun = Get-NextRunTime $dailyTime
+            Invoke-UiSync $false
+        }
+    })
+
+    if (Test-Autostart) {
+        if (Test-AutostartStale) {
+            try { [void](Set-Autostart -Enabled $true) } catch { }
+            Append-UiLog 'Автозагрузка обновлена на текущий путь программы.'
+        }
+        $btnAuto.Text = 'Убрать из автозагрузки'
+    } else {
+        $btnAuto.Text = 'В автозагрузку Windows'
+    }
+
+    Append-UiLog ('Папка миксов: ' + $mixesRoot)
+    Append-UiLog ('Плейлисты m3u: ' + $m3uDir)
+    Append-UiLog ('Источник: ' + [string](Get-ConfigValue $config 'source.podcastDir' ''))
+    Append-UiLog ('Ежедневное автообновление: ' + $dailyTime + ' (пока окно открыто) или задание Планировщика')
+    if ($script:LogPath -ne '' -and (Test-Path -LiteralPath $script:LogPath)) {
+        $tail = @(Get-Content -LiteralPath $script:LogPath -Tail 40 -ErrorAction SilentlyContinue)
+        if ($tail.Count -gt 0) { Append-UiLog ('--- последние строки ' + $script:LogPath + ' ---'); Append-UiLog ($tail -join [Environment]::NewLine) }
+    }
+
+    Update-Countdown
+    $timer.Start()
+
+    $form.Add_Shown({
+        if ($runOnStart) { Invoke-UiSync $false }
+    })
+    $form.Add_FormClosed({
+        try { $timer.Stop(); $timer.Dispose() } catch { }
+        if ($script:LogCallback) { $script:LogCallback = $null }
+    })
+
+    [void]$form.ShowDialog()
+    $form.Dispose()
+}
+
+# ---------------------------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------------------------
+
+$script:Config = Read-Config $script:ConfigPath
+Initialize-Log $script:Config
+
+if ($RunOnce) {
+    $exitCode = 0
+    try {
+        Write-Log 'Старт синхронизации миксов (RunOnce)'
+        $report = Invoke-SyncSafe -Cfg $script:Config -DryRun:$DryRun
+        if ($null -eq $report) { $exitCode = 2 }
+        elseif ($report.Errors -gt 0) { $exitCode = 1 }
+    } catch {
+        Write-Log ('Ошибка: ' + $_.Exception.Message) 'ERROR'
+        $exitCode = 1
+    }
+    exit $exitCode
+}
+
+Show-Gui

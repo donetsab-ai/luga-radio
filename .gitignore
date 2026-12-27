@@ -45,3 +45,8 @@ OLD/chat/log_base.txt
 OLD/comment/log_base.txt
 OLD/comment_news/log_base.txt
 
+# --- Инструмент синхронизации миксов для вещающего ПК (tools/mixshow-sync) ---
+tools/mixshow-sync/mixsync.log
+tools/mixshow-sync/mixsync.log.old
+tools/mixshow-sync/mixsync.lock
+

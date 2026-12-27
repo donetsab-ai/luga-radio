@@ -29,6 +29,15 @@
   `LISTENER_WEATHER.md`, `ADMIN_LIVE_COUNTER.md`, `ADMIN_MAILER.md`, `CHAT_EMOJI_GIF.md`,
   `MIX_LIKES.md`, `TRACK_BASE.md`, `COVER_FINDER_FIX_DEPLOY.md`, `SEASONAL_NIGHT_MODE.md`.
 
+## Инструменты
+
+- **`tools/mixshow-sync/`** — программа для вещающего компьютера (SAM Broadcaster на Windows):
+  ежедневно в 18:00 (или по кнопке) забирает свежие миксы с сайта (`W:\mp3_lradio\main\podcast`)
+  в папки дней `C:\SAM\Mixes\01 Monday` … `07 Sunday`, сверяет уже скачанные файлы, чистит
+  старые выпуски и пересобирает плейлисты `C:\SAM\Mixes\Pal\m3u\01monday.m3u…` с реальной
+  длительностью треков. Подробности — `tools/mixshow-sync/README.md`.
+- **`tools/make-logo-icons.ps1`**, **`tools/make-icons.ps1`** — сборка логотипа и набора иконок сайта.
+
 ## Быстрый старт локально
 
 Нужен PHP 5.3+ (достаточно встроенного сервера PHP 7/8 для просмотра):

@@ -1,0 +1,34 @@
+{
+  "source": {
+    "podcastDir": "W:\\mp3_lradio\\main\\podcast",
+    "dataDir": "W:\\data",
+    "siteBaseUrl": "https://lradio.in"
+  },
+  "target": {
+    "mixesRoot": "C:\\SAM\\Mixes",
+    "m3uDir": "C:\\SAM\\Mixes\\Pal\\m3u"
+  },
+  "schedule": {
+    "useRotation": true
+  },
+  "days": [
+    { "day": 1, "folder": "01 Monday", "m3u": "01monday.m3u" },
+    { "day": 2, "folder": "02 Tuesday", "m3u": "02tuesday.m3u" },
+    { "day": 3, "folder": "03 Wednesday", "m3u": "03wednesday.m3u" },
+    { "day": 4, "folder": "04 Thursday", "m3u": "04thursday.m3u" },
+    { "day": 5, "folder": "05 Friday", "m3u": "05friday.m3u" },
+    { "day": 6, "folder": "06 Saturday", "m3u": "06saturday.m3u" },
+    { "day": 7, "folder": "07 Sunday", "m3u": "07sunday.m3u" }
+  ],
+  "keepPerShow": 1,
+  "keepUnknownFiles": false,
+  "verifyHashes": false,
+  "oldMixesDir": "",
+  "extInf": -1,
+  "durationInM3u": true,
+  "m3uEncoding": "utf8",
+  "dailyTime": "18:00",
+  "runOnStart": true,
+  "logFile": "mixsync.log",
+  "lockFile": "mixsync.lock"
+}
