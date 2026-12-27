@@ -49,6 +49,10 @@ if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
     exit(0);
 }
 
+// Scheduled mixshow uploads: publishes queued episodes into data/main.txt when their time comes.
+require_once $samplerDir . '/inc/podcast_upload.php';
+pu_process_queue($root, $root . '/data');
+
 function sampler_http($url)
 {
     $handle = curl_init($url);

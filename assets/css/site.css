@@ -1447,35 +1447,66 @@ html.night-boot *::after {
 }
 
 /* --- animated weather layers: far = sky ambience, near = precipitation --- */
+/* Sun: a bright core, a halo that fades out smoothly and rays that share the same
+   anchor (--sun-x/--sun-y). The breathe pulse grows from the sun centre, so nothing
+   drifts and the core, halo and rays always stay concentric. */
 .topbar.wx.w-clear .wx-far {
+    --sun-x: 84%;
+    --sun-y: 30%;
     display: block;
-    background: radial-gradient(circle at 84% 30%, rgba(255, 208, 138, 1) 0 24px,
-        rgba(255, 146, 76, .5) 25px 74px, transparent 76px);
+    transform-origin: var(--sun-x) var(--sun-y);
+    background: radial-gradient(circle at var(--sun-x) var(--sun-y),
+        rgba(255, 230, 176, 1) 0 20px,
+        rgba(255, 190, 112, .8) 26px,
+        rgba(255, 158, 86, .42) 42px,
+        rgba(255, 136, 66, .18) 64px,
+        rgba(255, 130, 60, 0) 94px);
     animation: wx-breathe 7s ease-in-out infinite;
 }
 
 .topbar.wx.w-clear .wx-far::after {
     content: "";
     position: absolute;
-    right: 2%;
-    top: -34%;
+    left: calc(var(--sun-x) - 120px);
+    top: calc(var(--sun-y) - 120px);
     width: 240px;
     height: 240px;
-    background: repeating-conic-gradient(from 0deg, rgba(255, 168, 96, .45) 0deg 3deg, transparent 3deg 19deg);
-    mask-image: radial-gradient(circle, transparent 0 28px, #000 34px 78%, transparent 84%);
-    -webkit-mask-image: radial-gradient(circle, transparent 0 28px, #000 34px 78%, transparent 84%);
+    background: repeating-conic-gradient(from 0deg, rgba(255, 178, 104, .42) 0deg 2.6deg, transparent 2.6deg 18deg);
+    mask-image: radial-gradient(circle closest-side, transparent 0 32%, #000 47% 72%, transparent 92%);
+    -webkit-mask-image: radial-gradient(circle closest-side, transparent 0 32%, #000 47% 72%, transparent 92%);
     animation: wx-rays 70s linear infinite;
 }
 
 .topbar.wx.is-night.w-clear .wx-far {
-    background:
-        radial-gradient(circle at calc(84% + 10px) calc(30% - 5px), rgba(12, 5, 9, .97) 0 19px, transparent 20px),
-        radial-gradient(circle at 84% 30%, rgba(255, 238, 232, .98) 0 21px, rgba(255, 186, 168, .4) 22px 58px, transparent 60px);
+    background: radial-gradient(circle at var(--sun-x) var(--sun-y),
+        rgba(255, 236, 228, .32) 0 18px,
+        rgba(255, 204, 190, .16) 28px,
+        rgba(255, 186, 168, 0) 74px);
     animation: wx-drift-x 26s ease-in-out infinite alternate;
 }
 
+/* The crescent is carved by an inset shadow inside the 40px circle, so no dark disc
+   is painted over the night sky; the glow above stays centred on the same anchor. */
 .topbar.wx.is-night.w-clear .wx-far::after {
-    display: none;
+    display: block;
+    left: calc(var(--sun-x) - 20px);
+    top: calc(var(--sun-y) - 20px);
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: none;
+    box-shadow: inset 9px -5px 0 0 rgba(255, 240, 234, .96);
+    mask-image: none;
+    -webkit-mask-image: none;
+    animation: none;
+}
+
+/* Narrow screens: pull the sun in from the right edge so the core stays visible. */
+@media (max-width: 760px) {
+    .topbar.wx.w-clear .wx-far {
+        --sun-x: 70%;
+        --sun-y: 34%;
+    }
 }
 
 .topbar.wx.is-night .wx-near {
@@ -1728,6 +1759,7 @@ html.night-boot *::after {
     .topbar.wx::before,
     .topbar.wx::after,
     .wx-far,
+    .wx-far::after,
     .wx-near,
     .wx-flash {
         animation: none !important;
@@ -2291,26 +2323,19 @@ html.night-boot *::after {
     box-shadow: 0 18px 48px rgba(0, 0, 0, .35);
 }
 
-.track-category-badge {
+.artwork-badges {
     position: absolute;
     z-index: 1;
     top: 14px;
     right: 14px;
-    padding: 7px 10px;
-    color: #fff;
-    border: 1px solid rgba(255, 255, 255, .32);
-    border-radius: 7px;
-    background: rgba(15, 18, 22, .76);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, .3);
-    font-size: 11px;
-    font-weight: 800;
-    letter-spacing: .1em;
-    line-height: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 6px;
     pointer-events: none;
-    backdrop-filter: blur(8px);
 }
 
-.track-category-badge[hidden] {
+.artwork-badges [hidden] {
     display: none;
 }
 
@@ -2812,9 +2837,17 @@ body[data-page="main"] .geo-card {
 .admin-track-head,
 .admin-track-row {
     display: grid;
-    grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr) 58px 96px 74px 104px;
+    grid-template-columns: 132px minmax(0, 1.8fr) minmax(0, .8fr) 48px 80px 62px 62px 96px;
     gap: 8px;
     align-items: center;
+}
+
+.admin-track-head-label {
+    padding: 4px 0;
+    color: var(--color-text-muted);
+    font-size: 10px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
 }
 
 .admin-track-head button {
@@ -2897,6 +2930,163 @@ body[data-page="main"] .geo-card {
     cursor: default;
 }
 
+.admin-track-signature {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+}
+
+.admin-track-signature.is-present {
+    color: #7fc98b;
+}
+
+.admin-track-signature.is-missing {
+    color: #e2705f;
+}
+
+/* Track base: cover preview and replacement */
+.admin-track-cover {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.admin-track-cover-thumb {
+    position: relative;
+    flex: 0 0 auto;
+    width: 40px;
+    height: 40px;
+    display: block;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, .12);
+    background: rgba(255, 255, 255, .05);
+    overflow: hidden;
+    cursor: pointer;
+}
+
+.admin-track-cover-thumb:hover {
+    border-color: rgba(249, 117, 25, .7);
+}
+
+.admin-track-cover-img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+}
+
+.admin-track-cover-remove {
+    position: absolute;
+    top: -6px;
+    left: 30px;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid rgba(248, 113, 113, .5);
+    border-radius: 50%;
+    background: rgba(120, 22, 22, .92);
+    color: #fecaca;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    z-index: 1;
+}
+
+.admin-track-cover-remove[hidden] {
+    display: none;
+}
+
+.admin-track-cover-remove:hover {
+    background: rgba(160, 30, 30, .98);
+    color: #fff;
+}
+
+.admin-track-cover-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.admin-track-cover-source {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--color-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.admin-track-cover-source.is-custom {
+    color: #7fc98b;
+}
+
+.admin-track-cover-buttons {
+    display: flex;
+    gap: 3px;
+}
+
+.admin-track-cover-btn {
+    padding: 1px 5px;
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid rgba(255, 255, 255, .18);
+    border-radius: 5px;
+    background: rgba(255, 255, 255, .05);
+    color: #e8edf5;
+    font: inherit;
+    font-size: 9px;
+    line-height: 1.4;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.admin-track-cover-btn:hover {
+    border-color: var(--color-accent);
+    color: var(--color-accent);
+}
+
+.admin-track-cover-status {
+    min-height: 0;
+    font-size: 9px;
+    line-height: 1.2;
+    color: var(--color-text-muted);
+    overflow-wrap: anywhere;
+}
+
+.admin-track-cover-status:empty {
+    display: none;
+}
+
+.admin-signature-summary strong {
+    color: #e2705f;
+}
+
+.admin-missing-signatures {
+    margin-top: 28px;
+    padding-top: 20px;
+    border-top: 1px solid rgba(255, 255, 255, .08);
+}
+
+.admin-missing-signatures .cover-finder-subtitle {
+    margin-top: 0;
+}
+
+.missing-signature-list {
+    gap: 8px;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 4px;
+}
+
 .admin-track-pager {
     display: flex;
     align-items: center;
@@ -2919,9 +3109,13 @@ body[data-page="main"] .geo-card {
         flex: 1 1 100%;
     }
 
-    .admin-track-row > span:nth-child(2),
-    .admin-track-row > span:nth-child(4) {
+    .admin-track-row > span:nth-child(3),
+    .admin-track-row > span:nth-child(5) {
         display: none;
+    }
+
+    .admin-track-cover {
+        flex: 1 1 100%;
     }
 }
 
@@ -3037,6 +3231,17 @@ body[data-page="main"] .geo-card {
 
 .chart-new-badge {
     padding: 2px 4px;
+}
+
+.track-row-labels {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+}
+
+.track-row-labels[hidden] {
+    display: none;
 }
 
 .chart-track-labels {
@@ -3162,6 +3367,19 @@ body[data-page="main"] .track-history .track-list {
     border: 0;
     border-radius: 0;
     background: transparent;
+}
+
+/* Tracks played: the artwork matches the height of the row content (time, title, artist, badges) */
+#track-history-list .track-row {
+    padding-top: 8px;
+    padding-bottom: 8px;
+}
+
+#track-history-list .track-artwork-thumb {
+    width: 84px;
+    height: 84px;
+    flex: 0 0 84px;
+    border-radius: 14px;
 }
 
 .discovery-strip h2 {
@@ -7406,6 +7624,13 @@ body[data-page="main"] .main-content {
         gap: 8px;
     }
 
+    #track-history-list .track-artwork-thumb {
+        width: 64px;
+        height: 64px;
+        flex-basis: 64px;
+        border-radius: 10px;
+    }
+
     .chart-row-main {
         gap: 8px;
     }
@@ -7661,6 +7886,20 @@ body[data-page="main"] .main-content {
     color: #f6c9ff;
     border-color: rgba(217, 70, 239, .45);
     background: rgba(217, 70, 239, .14);
+}
+
+/* Badges over the main artwork: dark backdrop so they stay readable on any cover */
+.artwork-badges .style-badge,
+.artwork-badges .chart-new-badge {
+    padding: 7px 10px;
+    border-radius: 7px;
+    background: rgba(15, 18, 22, .82);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, .3);
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: .1em;
+    line-height: 1;
+    backdrop-filter: blur(8px);
 }
 
 .playlist-play-bar {
@@ -9542,6 +9781,24 @@ a.track-page-link[aria-label] { display: block; flex: 0 0 auto; }
 @media (prefers-reduced-motion: reduce) {
     .cover-finder-bar { transition: none; }
 }
+.cover-finder-subtitle { margin: 28px 0 8px; font-size: 16px; }
+.orphan-cover-list, .orphan-wave-list, .inactive-cover-list { gap: 8px; }
+.orphan-row { padding: 10px 12px; gap: 8px; }
+.orphan-row-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.orphan-row-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.orphan-row-copy strong { overflow-wrap: anywhere; }
+.orphan-row-copy small { color: var(--color-text-muted); font-size: 11px; overflow-wrap: anywhere; }
+.orphan-thumb { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; background: #2a2525; flex: none; }
+.orphan-wave { width: 120px; height: 32px; border-radius: 4px; object-fit: contain; background: #2a2525; flex: none; }
+.orphan-folder-heading { margin-top: 8px; font-size: 12px; font-weight: 700; color: var(--color-text-muted); overflow-wrap: anywhere; }
+.orphan-folder-heading:first-child { margin-top: 0; }
+.orphan-signatures { margin-top: 28px; padding-top: 20px; border-top: 1px solid rgba(255, 255, 255, .08); }
+.orphan-signatures .cover-finder-subtitle { margin-top: 0; }
+.missing-covers-list { gap: 8px; max-height: 420px; overflow-y: auto; padding-right: 4px; }
+.missing-cover-row .admin-cover-actions { margin-left: auto; }
+.missing-cover-row-status { color: var(--color-text-muted); font-size: 11px; }
+.missing-cover-row.is-covered { opacity: .65; }
+.missing-cover-row.is-covered .missing-cover-find { cursor: default; }
 
 /* Cover proposals admin panel */
 .admin-proposal-row {
@@ -9829,6 +10086,7 @@ a.track-page-link[aria-label] { display: block; flex: 0 0 auto; }
 }
 
 .image-editor-preview {
+    position: relative;
     flex: 1;
     display: flex;
     align-items: center;
@@ -9998,6 +10256,7 @@ a.track-page-link[aria-label] { display: block; flex: 0 0 auto; }
 
 #image-editor-canvas {
     cursor: grab;
+    touch-action: none;
 }
 
 #image-editor-canvas:active {
@@ -10038,5 +10297,332 @@ a.track-page-link[aria-label] { display: block; flex: 0 0 auto; }
     
     .image-editor-modal {
         max-height: 95vh;
+    }
+}
+
+/* Resident DJ panel (access level 2) and mixshow bindings in Users */
+.user-pill.is-resident {
+    border-color: rgba(249, 117, 25, .45);
+    background: rgba(249, 117, 25, .12);
+}
+
+.user-pill.is-resident:hover {
+    border-color: rgba(249, 117, 25, .8);
+    background: rgba(249, 117, 25, .22);
+}
+
+.admin-user-shows {
+    min-width: 0;
+    margin: 0;
+    padding: 10px 12px;
+    display: grid;
+    grid-column: 1 / -1;
+    gap: 10px;
+    border: 1px solid rgba(255, 255, 255, .12);
+    border-radius: 8px;
+}
+
+.admin-user-shows[hidden] {
+    display: none;
+}
+
+.admin-user-shows legend {
+    padding: 0 5px;
+    color: var(--color-text-muted);
+    font-size: 13px;
+}
+
+.admin-user-show-list {
+    display: grid;
+    gap: 8px;
+    max-height: 260px;
+    overflow-y: auto;
+    padding-right: 4px;
+}
+
+.admin-user-shows .admin-user-show {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    cursor: pointer;
+}
+
+.admin-user-shows .admin-user-show input {
+    margin-top: 3px;
+}
+
+.admin-user-shows .admin-user-show span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.admin-user-shows .admin-user-show small {
+    color: var(--color-text-muted);
+    font-size: 12px;
+}
+
+.resident-show-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+}
+
+.resident-show-head h3 {
+    margin: 0 0 4px;
+    font-size: 18px;
+    color: #fff6f1;
+}
+
+.resident-show-head small {
+    color: var(--color-text-muted);
+    font-size: 12px;
+}
+
+.resident-new-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    margin-left: 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(249, 117, 25, .55);
+    background: rgba(249, 117, 25, .2);
+    color: #ffb366;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+}
+
+.resident-description-form {
+    justify-items: stretch;
+}
+
+.resident-description-form .admin-description-field {
+    grid-column: 1 / -1;
+}
+
+.resident-comments-section {
+    margin-top: 28px;
+    padding-top: 20px;
+    display: grid;
+    gap: 12px;
+    border-top: 1px solid rgba(255, 255, 255, .08);
+}
+
+.resident-comments-section .admin-chat-meta {
+    align-items: center;
+}
+
+@media (max-width: 520px) {
+    .resident-show-card .admin-show-photo {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+}
+
+/* Mixshow upload page (Resident DJ / admin panel) */
+.mix-upload-card,
+.mix-upload-details,
+.mix-upload-list-section {
+    margin-top: 18px;
+    padding-top: 16px;
+    display: grid;
+    gap: 12px;
+    border-top: 1px solid rgba(255, 255, 255, .08);
+}
+
+.mix-upload-card .section-heading h3,
+.mix-upload-details .section-heading h3,
+.mix-upload-list-section .section-heading h3 {
+    margin: 2px 0 0;
+    font-size: 16px;
+    color: #fff6f1;
+}
+
+.mix-upload-card[hidden],
+.mix-upload-details[hidden],
+.mix-upload-progress[hidden],
+.mix-upload-edit-form[hidden] {
+    display: none;
+}
+
+.mix-upload-field {
+    display: grid;
+    gap: 6px;
+    max-width: 440px;
+    color: var(--color-text-muted);
+    font-size: 13px;
+}
+
+.mix-upload-field select {
+    width: 100%;
+    padding: 10px 11px;
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, .14);
+    border-radius: 7px;
+    background: rgba(15, 17, 20, .8);
+}
+
+.mix-upload-field select option {
+    color: #fff;
+    background: #17191c;
+}
+
+.mix-upload-fixed-show {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 13px;
+}
+
+.mix-upload-fixed-show strong {
+    color: #fff;
+}
+
+.mix-upload-pick {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.mix-upload-file-name {
+    color: var(--color-text-muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.mix-upload-progress {
+    height: 12px;
+    border: 1px solid rgba(255, 255, 255, .14);
+    border-radius: 999px;
+    background: rgba(25, 13, 16, .55);
+    overflow: hidden;
+}
+
+.mix-upload-progress-bar {
+    height: 100%;
+    width: 0;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #9d0101, #f97519);
+    transition: width .15s ease;
+}
+
+.mix-upload-details-grid {
+    margin: 0;
+}
+
+.mix-upload-details-grid input[readonly] {
+    opacity: .8;
+}
+
+.mix-upload-preview {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}
+
+.mix-upload-preview code {
+    color: #ffb366;
+    font-size: 12px;
+}
+
+.mix-upload-apply-row {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.mix-upload-list {
+    display: grid;
+    gap: 8px;
+}
+
+.mix-upload-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 12px;
+    align-items: center;
+    padding: 10px 12px;
+    border: 1px solid rgba(255, 255, 255, .09);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, .035);
+}
+
+.mix-upload-row-main {
+    min-width: 0;
+    display: grid;
+    gap: 3px;
+}
+
+.mix-upload-row-main strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+}
+
+.mix-upload-row-main small {
+    color: var(--color-text-muted);
+    font-size: 11px;
+    overflow-wrap: anywhere;
+}
+
+.mix-upload-status-badge {
+    color: #7fc98b;
+}
+
+.mix-upload-status-badge.is-scheduled {
+    color: #ffb366;
+}
+
+.mix-upload-row-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.mix-upload-edit-form {
+    grid-column: 1 / -1;
+    display: grid;
+    gap: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed rgba(255, 255, 255, .12);
+}
+
+.mix-upload-edit-form label {
+    display: grid;
+    gap: 6px;
+    color: var(--color-text-muted);
+    font-size: 13px;
+}
+
+.mix-upload-edit-form input {
+    width: 100%;
+    padding: 10px 11px;
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, .14);
+    border-radius: 7px;
+    background: rgba(15, 17, 20, .8);
+}
+
+.mix-upload-edit-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.mix-upload-edit-form .form-status {
+    margin: 0;
+}
+
+@media (max-width: 620px) {
+    .mix-upload-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .mix-upload-row-actions {
+        justify-content: flex-start;
     }
 }

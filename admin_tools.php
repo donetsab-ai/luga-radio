@@ -6,6 +6,9 @@ header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 header('X-Content-Type-Options: nosniff');
 
+require_once dirname(__FILE__) . '/inc/seo.php';
+require_once dirname(__FILE__) . '/inc/resident_dj.php';
+
 function admin_tools_respond($status, $payload)
 {
     $messages = array(
@@ -229,12 +232,16 @@ if ($method === 'GET' && $section === 'tracks') {
     if (!is_file($tracksFile) || !is_readable($tracksFile)) {
         admin_tools_respond(503, array('ok' => false, 'error' => 'audio_catalog_unavailable'));
     }
+    require_once dirname(__FILE__) . '/inc/track_signatures.php';
+    $signatureReport = ts_catalog_signature_report($documentRoot, $dataDirectory);
+    require_once dirname(__FILE__) . '/inc/track_covers.php';
+    $localCovers = tc_list();
     $trackFilter = isset($_GET['filter']) && is_string($_GET['filter']) ? $_GET['filter'] : 'all';
     if (!in_array($trackFilter, array('all', 'active', 'inactive'), true)) {
         $trackFilter = 'all';
     }
     $trackSort = isset($_GET['sort']) && is_string($_GET['sort']) ? $_GET['sort'] : 'name';
-    if (!in_array($trackSort, array('name', 'likes', 'added', 'genre', 'status'), true)) {
+    if (!in_array($trackSort, array('name', 'likes', 'added', 'genre', 'status', 'signature'), true)) {
         $trackSort = 'name';
     }
     $trackDir = (isset($_GET['dir']) && $_GET['dir'] === 'desc') ? 'desc' : 'asc';
@@ -273,12 +280,15 @@ if ($method === 'GET' && $section === 'tracks') {
                 strpos(strtolower($genre), $trackQuery) === false) {
             continue;
         }
+        $trackKey = tc_key($name);
         $trackRows[] = array(
             'name' => $name,
             'likes' => (int)$fields[1],
             'added' => (int)$fields[2],
             'genre' => $genre,
-            'active' => $isActive
+            'active' => $isActive,
+            'signature' => isset($signatureReport['names'][$name]) ? $signatureReport['names'][$name] : null,
+            'cover' => isset($localCovers[$trackKey]) ? tc_url($trackKey, $localCovers[$trackKey], false) : ''
         );
     }
     usort($trackRows, function ($a, $b) use ($trackSort) {
@@ -294,6 +304,11 @@ if ($method === 'GET' && $section === 'tracks') {
                 break;
             case 'status':
                 $compare = ($a['active'] === $b['active']) ? 0 : ($a['active'] ? 1 : -1);
+                break;
+            case 'signature':
+                $aMissing = ($a['signature'] === false);
+                $bMissing = ($b['signature'] === false);
+                $compare = ($aMissing === $bMissing) ? 0 : ($aMissing ? -1 : 1);
                 break;
             default:
                 $compare = 0;
@@ -316,7 +331,12 @@ if ($method === 'GET' && $section === 'tracks') {
         'dir' => $trackDir,
         'offset' => $trackOffset,
         'limit' => $trackLimit,
-        'tracks' => array_slice($trackRows, $trackOffset, $trackLimit)
+        'tracks' => array_slice($trackRows, $trackOffset, $trackLimit),
+        'signatures' => array(
+            'total' => $signatureReport['total'],
+            'missing_total' => $signatureReport['missing_total'],
+            'missing' => $signatureReport['missing']
+        )
     ));
 }
 
@@ -413,6 +433,54 @@ if ($method === 'GET' && $section === 'cover_finder') {
 
         $result = $finder->findMissingCovers($dataDirectory, $limit, $after);
         admin_tools_respond(200, array('ok' => true, 'result' => $result));
+    } elseif ($action === 'missing') {
+        // Active catalogue tracks without a stored cover (for the manual per-track list).
+        $finder = new CoverAutoFinder($documentRoot);
+        $missingTracks = $finder->missingCovers($dataDirectory);
+        admin_tools_respond(200, array(
+            'ok' => true,
+            'tracks' => $missingTracks,
+            'total' => count($missingTracks),
+            'covers_total' => count(tc_list())
+        ));
+    } elseif ($action === 'find_one') {
+        // Cover search for one track requested from the missing-covers list.
+        $singleTrack = isset($_GET['track']) && is_string($_GET['track']) ? trim($_GET['track']) : '';
+        if ($singleTrack === '' || strlen($singleTrack) > 300) {
+            admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+        }
+        $finder = new CoverAutoFinder($documentRoot);
+        set_time_limit(120);
+        $singleFound = $finder->findOne($dataDirectory, $singleTrack);
+        admin_tools_respond(200, array('ok' => true, 'found' => $singleFound ? true : false, 'track' => $singleTrack));
+    } elseif ($action === 'inactive_covers') {
+        // Covers of tracks that are still in base.txt but marked inactive.
+        $inactiveCovers = tc_inactive_cover_list($dataDirectory);
+        admin_tools_respond(200, array(
+            'ok' => true,
+            'covers' => $inactiveCovers,
+            'total' => count($inactiveCovers),
+            'covers_total' => count(tc_list())
+        ));
+    } elseif ($action === 'orphan_covers') {
+        // Covers on the server whose track is no longer listed in base.txt/top40.txt.
+        $orphans = tc_orphan_covers($dataDirectory);
+        admin_tools_respond(200, array(
+            'ok' => true,
+            'orphans' => $orphans,
+            'total' => count($orphans),
+            'covers_total' => count(tc_list())
+        ));
+    } elseif ($action === 'orphan_waves') {
+        // Signature PNGs in the Waves folders whose track is no longer in the catalogues.
+        require_once dirname(__FILE__) . '/inc/track_signatures.php';
+        $scan = ts_orphans($documentRoot, $dataDirectory);
+        admin_tools_respond(200, array(
+            'ok' => true,
+            'orphans' => $scan['orphans'],
+            'total' => $scan['total'],
+            'folders' => $scan['folders']
+        ));
     } else {
         admin_tools_respond(400, array('ok' => false, 'error' => 'unknown_action'));
     }
@@ -421,21 +489,32 @@ if ($method === 'GET' && $section === 'cover_finder') {
 if ($method === 'GET') {
     if ($section === 'users') {
         $records = array();
+        // Resident DJ mixshow bindings: username => [{author, title}, ...]
+        $bindings = array();
+        foreach (rd_bindings($dataDirectory . '/') as $binding) {
+            $bindingUser = strtolower($binding['username']);
+            if (!isset($bindings[$bindingUser])) {
+                $bindings[$bindingUser] = array();
+            }
+            $bindings[$bindingUser][] = array('author' => $binding['author'], 'title' => $binding['title']);
+        }
         foreach (admin_tools_read_lines($dataDirectory . '/log_base.txt') as $line) {
             if (trim($line) === '') {
                 continue;
             }
             $fields = admin_tools_user_fields($line);
+            $userKey = strtolower($fields[0]);
             $records[] = array(
                 'username' => $fields[0],
                 'level' => (int)$fields[2],
                 'email' => trim($fields[3]),
                 'registered' => (int)$fields[4],
                 'last_login' => (int)$fields[5],
-                'country' => trim($fields[6])
+                'country' => trim($fields[6]),
+                'shows' => isset($bindings[$userKey]) ? $bindings[$userKey] : array()
             );
         }
-        admin_tools_respond(200, array('ok' => true, 'users' => $records));
+        admin_tools_respond(200, array('ok' => true, 'users' => $records, 'shows' => rd_all_shows()));
     }
     if ($section === 'mailer') {
         require_once dirname(__FILE__) . '/inc/mailer.php';
@@ -629,10 +708,13 @@ if ($method !== 'POST') {
     admin_tools_respond(405, array('ok' => false, 'error' => 'method_not_allowed'));
 }
 
-function admin_tools_save_square_jpeg($targetDirectory, $name, $size = 512, $coverKey = null)
+function admin_tools_save_square_jpeg($targetDirectory, $name, $size = 512, $coverKey = null, $extraResponse = null)
 {
     if (!isset($_FILES['avatar']) || $_FILES['avatar']['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($_FILES['avatar']['tmp_name'])) {
         admin_tools_respond(400, array('ok' => false, 'error' => 'upload_failed'));
+    }
+    if (!is_dir($targetDirectory)) {
+        @mkdir($targetDirectory, 0755, true);
     }
     $tmpFile = $_FILES['avatar']['tmp_name'];
     $info = (int)$_FILES['avatar']['size'] <= 10485760 ? @getimagesize($tmpFile) : false;
@@ -667,7 +749,16 @@ function admin_tools_save_square_jpeg($targetDirectory, $name, $size = 512, $cov
         @unlink($target);
         admin_tools_respond(503, array('ok' => false, 'error' => 'cover_index_unavailable'));
     }
-    admin_tools_respond(200, array('ok' => true));
+    $payload = array('ok' => true);
+    if (is_callable($extraResponse)) {
+        $extra = call_user_func($extraResponse, $target);
+        if (is_array($extra)) {
+            $payload = array_merge($payload, $extra);
+        }
+    } elseif (is_array($extraResponse)) {
+        $payload = array_merge($payload, $extraResponse);
+    }
+    admin_tools_respond(200, $payload);
 }
 
 $uploadAction = isset($_GET['action']) ? $_GET['action'] : '';
@@ -683,7 +774,11 @@ if ($uploadAction === 'track_cover') {
         admin_tools_respond(503, array('ok' => false, 'error' => 'cover_storage_unavailable'));
     }
     $coverKey = tc_key($coverEntry);
-    admin_tools_save_square_jpeg($coverDirectory, md5($coverKey), 600, $coverKey);
+    admin_tools_save_square_jpeg($coverDirectory, md5($coverKey), 600, $coverKey,
+        function ($target) use ($coverKey) {
+            $mtime = is_file($target) ? (int)filemtime($target) : time();
+            return array('cover' => tc_url($coverKey, $mtime, false));
+        });
 }
 if ($uploadAction === 'user_avatar') {
     $avatarUser = isset($_GET['username']) ? trim((string)$_GET['username']) : '';
@@ -714,7 +809,17 @@ if ($uploadAction === 'show_logo') {
     if ($showAuthor === '' || strlen($showAuthor) > 120 || !$knownShow || preg_match('/[\/\\\\\x00-\x1F]|\.\./', $showAuthor)) {
         admin_tools_respond(404, array('ok' => false, 'error' => 'show_not_found'));
     }
-    admin_tools_save_square_jpeg($documentRoot . '/img/shows', $showAuthor);
+    // The version token busts browser caches for every show logo (public pages read it too),
+    // so a freshly replaced logo shows up right away instead of the old cached JPEG.
+    admin_tools_save_square_jpeg($documentRoot . '/img/shows', $showAuthor, 512, null,
+        function ($target) use ($dataDirectory, $showAuthor) {
+            $version = time() . '-' . substr(md5(uniqid('', true)), 0, 6);
+            @file_put_contents($dataDirectory . '/show_logo_version.txt', $version);
+            return array(
+                'url' => 'img/shows/' . rawurlencode($showAuthor) . '.jpg',
+                'version' => $version
+            );
+        });
 }
 $rawInput = file_get_contents('php://input');
 $input = json_decode($rawInput, true);
@@ -887,6 +992,55 @@ if ($action === 'track_cover_delete') {
     admin_tools_respond(200, array('ok' => true));
 }
 
+if ($action === 'orphan_cover_delete') {
+    require_once dirname(__FILE__) . '/inc/track_covers.php';
+    $orphanFiles = isset($input['files']) && is_array($input['files']) ? $input['files'] : array();
+    if (!$orphanFiles && isset($input['file']) && is_string($input['file'])) {
+        $orphanFiles = array($input['file']);
+    }
+    if (!$orphanFiles) {
+        admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+    }
+    $orphanDeleted = 0;
+    $orphanFailed = array();
+    foreach ($orphanFiles as $orphanFile) {
+        if (!is_string($orphanFile) || !preg_match('/^([a-f0-9]{32})\.jpg$/', $orphanFile, $orphanMatch)) {
+            admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+        }
+        if (tc_delete_hash($orphanMatch[1])) {
+            $orphanDeleted++;
+        } else {
+            $orphanFailed[] = $orphanFile;
+        }
+    }
+    admin_tools_respond(200, array('ok' => true, 'deleted' => $orphanDeleted, 'failed' => $orphanFailed));
+}
+
+if ($action === 'orphan_wave_delete') {
+    require_once dirname(__FILE__) . '/inc/track_signatures.php';
+    $waveFiles = isset($input['files']) && is_array($input['files']) ? $input['files'] : array();
+    if (!$waveFiles && isset($input['file']) && is_string($input['file'])) {
+        $waveFiles = array($input['file']);
+    }
+    if (!$waveFiles) {
+        admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+    }
+    if (count($waveFiles) > 2000) {
+        $waveFiles = array_slice($waveFiles, 0, 2000);
+    }
+    $waveDeleted = 0;
+    $waveFailed = array();
+    foreach ($waveFiles as $waveFile) {
+        $waveResult = ts_delete($documentRoot, $waveFile);
+        if ($waveResult === true) {
+            $waveDeleted++;
+        } else {
+            $waveFailed[] = array('file' => is_string($waveFile) ? $waveFile : '', 'error' => $waveResult);
+        }
+    }
+    admin_tools_respond(200, array('ok' => true, 'deleted' => $waveDeleted, 'failed' => $waveFailed));
+}
+
 if (strpos($action, 'battle_') === 0) {
     require_once dirname(__FILE__) . '/inc/track_battles.php';
     $nominationId = isset($input['nomination_id']) ? (string)$input['nomination_id'] : '';
@@ -999,6 +1153,21 @@ if ($action === 'update_user') {
     $level = isset($input['level']) ? (int)$input['level'] : -1;
     $newPassword = isset($input['new_password']) ? (string)$input['new_password'] : '';
     $country = isset($input['country']) ? strtoupper(trim((string)$input['country'])) : null;
+    $showsInput = null;
+    if (isset($input['shows']) && is_array($input['shows'])) {
+        $showsInput = array();
+        foreach ($input['shows'] as $showItem) {
+            if (!is_array($showItem)) {
+                continue;
+            }
+            $showAuthor = isset($showItem['author']) ? trim((string)$showItem['author']) : '';
+            $showTitle = isset($showItem['title']) ? trim((string)$showItem['title']) : '';
+            if ($showAuthor === '' || $showTitle === '') {
+                continue;
+            }
+            $showsInput[] = array('author' => $showAuthor, 'title' => $showTitle);
+        }
+    }
     if ($country !== null && $country !== '' && !preg_match('/^[A-Z]{2}$/', $country)) {
         admin_tools_respond(400, array('ok' => false, 'error' => 'invalid_user'));
     }
@@ -1047,7 +1216,17 @@ if ($action === 'update_user') {
         }
         return array('content' => admin_tools_lines_content($updated), 'response' => array('ok' => true));
     });
-    admin_tools_respond(200, $result);
+    // Resident DJ mixshow bindings: kept only for level 2 accounts, so demoting clears them.
+    $savedShows = array();
+    if ($level === 2) {
+        if ($showsInput !== null) {
+            rd_set_user_shows($username, $showsInput, $dataDirectory . '/');
+        }
+        $savedShows = rd_user_shows($username, $dataDirectory . '/');
+    } else {
+        rd_set_user_shows($username, array(), $dataDirectory . '/');
+    }
+    admin_tools_respond(200, array('ok' => true, 'shows' => $savedShows));
 }
 
 if ($action === 'delete_user') {
@@ -1182,6 +1361,8 @@ if ($action === 'delete_user') {
             return array('content' => admin_tools_lines_content($updated), 'response' => array('ok' => true));
         });
     }
+    // Drop Resident DJ mixshow bindings of the removed account.
+    rd_set_user_shows($username, array(), $dataDirectory . '/');
     admin_tools_respond(200, array('ok' => true));
 }
 
@@ -1287,12 +1468,22 @@ if ($action === 'scan_tracks' || $action === 'scan_podcasts') {
     }
     $newRecords = array();
     if ($isPodcast) {
+        // Uploaded mixes waiting for their scheduled time stay out of main.txt until listeners_sampler publishes them.
+        require_once dirname(__FILE__) . '/inc/podcast_upload.php';
+        $pendingPodcasts = array();
+        $queueNow = time();
+        foreach (pu_read_queue($dataDirectory) as $queuedEpisode) {
+            if ((int)$queuedEpisode['activate'] > $queueNow) {
+                $pendingPodcasts[$queuedEpisode['name']] = true;
+            }
+        }
         $entries = scandir($sourceDirectory);
         if (is_array($entries)) {
             foreach ($entries as $entry) {
                 $fullPath = $sourceDirectory . DIRECTORY_SEPARATOR . $entry;
                 if ($entry !== '.' && $entry !== '..' && !is_link($fullPath) && is_file($fullPath) &&
-                        strtolower(pathinfo($entry, PATHINFO_EXTENSION)) === 'mp3') {
+                        strtolower(pathinfo($entry, PATHINFO_EXTENSION)) === 'mp3' &&
+                        !isset($pendingPodcasts[$entry])) {
                     $newRecords[$entry] = $entry . '|0|' . filemtime($fullPath) . '|';
                 }
             }

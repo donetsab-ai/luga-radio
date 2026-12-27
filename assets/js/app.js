@@ -11,13 +11,14 @@
     var requestNumber = 0;
     var adminSectionRequest = 0;
     var adminNotify = { guest: 0, guestIds: [], chat: 0, tail: [], timer: 0 };
+    var residentNotify = { count: 0, timer: 0, keys: {} };
     var feedCache = {};
     var artworkCache = {};
     var pendingArtwork = {};
     var artworkRequestNumber = 0;
-    var trackCategoryMap = null;
-    var trackCategoryLoading = false;
-    var trackCategoryCallbacks = [];
+    var trackInfoMap = null;
+    var trackInfoLoading = false;
+    var trackInfoCallbacks = [];
     var scheduleCache = null;
     var todayShowsDate = '';
     var todayShowsTimer = null;
@@ -83,6 +84,19 @@
 
     function legacyUrl(path) {
         return '/' + String(path || '').replace(/^\/+/, '');
+    }
+
+    // Show logos are stored as img/shows/<author>.jpg. The version token is bumped by the
+    // server after every logo upload, so browsers never keep serving a cached old logo.
+    function showLogoVersion() {
+        var cfg = window.LRadioConfig || {};
+        return String(cfg.showLogoVersion || '');
+    }
+
+    function showLogoUrl(author) {
+        var version = showLogoVersion();
+        return legacyUrl('img/shows/' + encodeURIComponent(String(author || '')) + '.jpg' +
+            (version ? '?v=' + encodeURIComponent(version) : ''));
     }
 
     function request(method, url, body, headers, callback) {
@@ -1001,12 +1015,13 @@
         var username = getUserName();
         var isSignedIn = !!token && !!username;
         var isAdmin = level === 1;
+        var isResident = level === 2;
 
         if (playlistLink) {
             playlistLink.hidden = !isSignedIn;
         }
         if (adminLink) {
-            adminLink.style.display = isSignedIn && isAdmin ? '' : 'none';
+            adminLink.style.display = isSignedIn && (isAdmin || isResident) ? '' : 'none';
         }
         renderGlobalAccountMenu(isSignedIn, isAdmin);
         if (isSignedIn && isAdmin) {
@@ -1069,10 +1084,16 @@
             applyAdminNotifyBadges();
             refreshAdminNotifications();
             startAdminNotifications();
-        } else {
+        } else if (!(isSignedIn && isResident)) {
             adminNotify.guest = 0;
             adminNotify.chat = 0;
+            residentNotify.count = 0;
             setBadge(accountLink, 0);
+        }
+        if (isSignedIn && isResident) {
+            applyResidentNotifyBadges();
+            refreshResidentNotifications();
+            startResidentNotifications();
         }
     }
 
@@ -1080,7 +1101,8 @@
         var target = document.getElementById('global-account-menu');
         var panel = document.getElementById('global-admin-panel');
         var routeContent = document.getElementById('route-content');
-        if (panel && (!isSignedIn || !isAdmin)) {
+        var isResident = getUserLevel() === 2;
+        if (panel && (!isSignedIn || (!isAdmin && !isResident))) {
             panel.hidden = true;
             panel.removeAttribute('data-admin-section');
             panel.innerHTML = '';
@@ -1101,10 +1123,12 @@
             html += '<span class="user-bar-sep" aria-hidden="true"></span>' +
                 '<button class="user-pill is-admin" type="button" data-action="admin-open" data-admin-section="users">Users</button>' +
                 '<button class="user-pill is-admin" type="button" data-action="admin-open" data-admin-section="schedule">Air Schedule</button>' +
-                '<button class="user-pill is-admin" type="button" data-action="admin-open" data-admin-section="chat">Chat</button>' +
-                '<button class="user-pill is-admin" type="button" data-action="admin-open" data-admin-section="comments">Comments</button>' +
+                '<button class="user-pill is-admin" type="button" data-action="admin-open" data-admin-section="mix_upload">Upload Mix</button>' +
+                '<details class="user-pill-group"><summary class="user-pill is-admin">Messaging ▾</summary><div class="user-pill-menu">' +
+                '<button type="button" data-action="admin-open" data-admin-section="chat">Chat</button>' +
+                '<button type="button" data-action="admin-open" data-admin-section="comments">Comments</button>' +
+                '<button type="button" data-action="admin-open" data-admin-section="mailer">Mailing</button></div></details>' +
                 '<button class="user-pill is-admin" type="button" data-action="admin-open" data-admin-section="geo">Geography</button>' +
-                '<button class="user-pill is-admin" type="button" data-action="admin-open" data-admin-section="mailer">Mailing</button>' +
                 '<button class="user-pill is-admin" type="button" data-action="admin-open" data-admin-section="guest_submissions">Guest DJs</button>' +
                 '<button class="user-pill is-admin" type="button" data-action="admin-open" data-admin-section="track_battles">Track Battles</button>' +
                 '<details class="user-pill-group"><summary class="user-pill is-admin">Audio Base ▾</summary><div class="user-pill-menu">' +
@@ -1119,6 +1143,11 @@
                 '<button type="button" data-action="admin-open" data-admin-section="live">Live counter</button>' +
                 '<button type="button" data-action="admin-open" data-admin-section="ip">IP</button>' +
                 '<a href="listeners_sampler.php" target="_blank" rel="noopener noreferrer">Server</a></div></details>';
+        } else if (isResident) {
+            html += '<span class="user-bar-sep" aria-hidden="true"></span>' +
+                '<button class="user-pill is-resident" type="button" data-action="admin-open" data-admin-section="resident">Resident DJ</button>' +
+                '<button class="user-pill is-resident" type="button" data-action="admin-open" data-admin-section="mix_upload">Upload Mix</button>' +
+                '<button class="user-pill is-resident" type="button" data-action="admin-open" data-admin-section="listeners">Listeners</button>';
         }
         html += '<button class="user-pill is-danger" type="button" data-action="account-delete-toggle" aria-controls="account-delete-card" aria-expanded="false">Delete user</button>';
         html += '</div></nav>';
@@ -1347,7 +1376,7 @@
 
     function shareImageCandidates(title) {
         var artist = String(title).split(' - ')[0].replace(/\.mp3$/i, '');
-        return [legacyUrl('img/shows/' + encodeURIComponent(artist) + '.jpg'), rootUrl('assets/img/mainlogo_m.png')];
+        return [showLogoUrl(artist), rootUrl('assets/img/mainlogo_m.png')];
     }
 
     function shareTrackFromName(title) {
@@ -2058,13 +2087,15 @@
             if (thisRequest !== requestNumber) {
                 return;
             }
-            if (status < 200 || status >= 300) {
+            // Track/episode pages that could not be matched still come back as a full 404 page
+            // ("This track could not be found") - render it instead of failing silently.
+            var parsed = new DOMParser().parseFromString(responseText || '', 'text/html');
+            var nextMain = parsed.querySelector('.main-content');
+            var currentMain = document.querySelector('.main-content');
+            if ((status < 200 || status >= 300) && !nextMain) {
                 showRouteError('This section could not be loaded. Please try again.');
                 return;
             }
-            var parsed = new DOMParser().parseFromString(responseText, 'text/html');
-            var nextMain = parsed.querySelector('.main-content');
-            var currentMain = document.querySelector('.main-content');
             if (!nextMain || !currentMain) {
                 showRouteError('The page response was incomplete.');
                 return;
@@ -2101,6 +2132,10 @@
 
     function showRouteError(message) {
         var content = document.getElementById('route-content');
+        if (!content) {
+            // The main page renders its content directly in .main-content (no #route-content).
+            content = document.querySelector('.main-content');
+        }
         if (content) {
             content.innerHTML = '<div class="notice notice-error">' + escapeHtml(message) + '</div>';
         }
@@ -3492,6 +3527,7 @@
                         title: parsedTrack.title,
                         name: parsedTrack.name,
                         catalogName: parsedTrack.catalogName,
+                        style: readTrackStyle(rows[i]),
                         time: time
                     });
                     seen[key] = true;
@@ -3499,6 +3535,9 @@
             }
 
             currentTrack = liveName ? parseTrackName(liveName) : null;
+            if (currentTrack) {
+                currentTrack.style = readTrackStyle(liveRow);
+            }
 
             if (currentTrack) {
                 if (!window.LRadioPlayer || window.LRadioPlayer.isRadioSource()) {
@@ -3549,6 +3588,23 @@
         return artist ? artist + ' - ' + title : title;
     }
 
+    // The legacy stream block resolves the genre (folder) of every row and prints it
+    // as <div class="trance">trance</div> inside .header_img_house.
+    function readTrackStyle(row) {
+        var holder = row.querySelector('.header_img_house');
+        if (!holder) {
+            return '';
+        }
+        var children = holder.querySelectorAll('div');
+        for (var i = 0; i < children.length; i++) {
+            var cls = String(children[i].className || '').trim().toLowerCase();
+            if (cls === 'trance' || cls === 'house' || cls === 'chill' || cls === 're') {
+                return cls;
+            }
+        }
+        return '';
+    }
+
     function parseTrackName(value) {
         var catalogName = String(value || '').trim();
         var name = catalogName.replace(/\.mp3$/i, '');
@@ -3568,6 +3624,7 @@
         var trackArtist = track.artist || 'Live from Cyprus · Dance Radio Station';
         var trackKey = String(track.catalogName || track.name || trackTitle).toLowerCase();
         var category = document.getElementById('live-track-category');
+        var newBadge = document.getElementById('live-track-new');
         if (title) {
             title.setAttribute('data-track-key', trackKey);
             title.textContent = trackTitle;
@@ -3581,30 +3638,83 @@
         if (category) {
             category.hidden = true;
             category.textContent = '';
-            getTrackCategory(track.catalogName || track.name || trackTitle, function (value) {
-                track.category = value;
-                if (!document.documentElement.contains(category) || !title || title.getAttribute('data-track-key') !== trackKey) {
-                    return;
-                }
-                if (value) {
-                    category.textContent = value;
-                    category.hidden = false;
-                }
-            });
+            category.className = 'style-badge';
         }
+        if (newBadge) {
+            newBadge.hidden = true;
+        }
+        getTrackInfo(track.catalogName || track.name || trackTitle, function (info) {
+            var streamGenre = track.style ? String(track.style).trim().toLowerCase() : '';
+            var streamStyle = streamGenre ? styleLabelForGenre(streamGenre) : '';
+            var categoryLabel = info ? info.category : (streamGenre ? categoryLabelForGenre(streamGenre) : '');
+            var styleText = streamStyle || (info ? info.style : '') || categoryLabel;
+            track.category = categoryLabel;
+            track.style = streamStyle || (info ? info.style : '');
+            track.added = info ? info.added : 0;
+            if (!document.documentElement.contains(category) || !title || title.getAttribute('data-track-key') !== trackKey) {
+                return;
+            }
+            if (categoryLabel || styleText) {
+                category.className = 'style-badge style-' + String(styleText || categoryLabel).toLowerCase().replace(/[^a-z0-9]/g, '');
+                category.textContent = String(styleText || categoryLabel).toUpperCase();
+                category.hidden = false;
+            }
+            if (newBadge && document.documentElement.contains(newBadge)) {
+                newBadge.hidden = !isNewTop40Track(track.added, Math.floor(Date.now() / 1000));
+            }
+        });
         loadTrackArtwork(track);
     }
 
-    function getTrackCategory(trackName, callback) {
-        if (trackCategoryMap) {
-            callback(categoryForTrackName(trackName));
+    function styleLabelForGenre(genre) {
+        var key = String(genre || '').trim().toLowerCase();
+        if (!key) {
+            return '';
+        }
+        if (key === 'house') {
+            return 'House';
+        }
+        if (key === 'trance') {
+            return 'Trance';
+        }
+        if (key === 're') {
+            return 'RE';
+        }
+        if (key === 'chill') {
+            return 'Chill';
+        }
+        return key.charAt(0).toUpperCase() + key.slice(1);
+    }
+
+    function categoryLabelForGenre(genre) {
+        var key = String(genre || '').trim().toLowerCase();
+        if (key === 'house') {
+            return 'HOUSE';
+        }
+        if (key === 'trance') {
+            return 'TRANCE';
+        }
+        if (key === 're') {
+            return 'RE';
+        }
+        if (key === 'chill') {
+            return 'CHILL';
+        }
+        return key ? key.toUpperCase() : '';
+    }
+
+    // Loads the catalogue once and returns track metadata (category, style, added timestamp)
+    // for a stream track name, so the main page can show style and NEW badges like Top 40.
+    function getTrackInfo(trackName, callback) {
+        if (trackInfoMap) {
+            callback(trackInfoForName(trackName));
             return;
         }
-        trackCategoryCallbacks.push({ name: trackName, callback: callback });
-        if (trackCategoryLoading) {
+        trackInfoCallbacks.push({ name: trackName, callback: callback });
+        if (trackInfoLoading) {
             return;
         }
-        trackCategoryLoading = true;
+        trackInfoLoading = true;
         var pending = 2;
         var failed = false;
         var baseText = '';
@@ -3623,34 +3733,48 @@
             if (pending) {
                 return;
             }
-            var categories = {};
+            var tracks = {};
             if (!failed) {
                 var mixRows = parseRows(mixText, 1);
                 for (var mixIndex = 0; mixIndex < mixRows.length; mixIndex++) {
                     var mixName = mixRows[mixIndex][0].trim().toLowerCase();
-                    categories[mixName] = 'MIXSHOW';
-                    categories[mixName.replace(/\.mp3$/i, '')] = 'MIXSHOW';
+                    if (!mixName) {
+                        continue;
+                    }
+                    var mixInfo = {
+                        category: 'MIXSHOW',
+                        style: 'Mixshow',
+                        added: parseInt(mixRows[mixIndex][2], 10) || 0
+                    };
+                    tracks[mixName] = mixInfo;
+                    tracks[mixName.replace(/\.mp3$/i, '')] = mixInfo;
                 }
                 var baseRows = parseRows(baseText, 4);
                 for (var baseIndex = 0; baseIndex < baseRows.length; baseIndex++) {
+                    var baseName = baseRows[baseIndex][0].trim().toLowerCase();
+                    if (!baseName) {
+                        continue;
+                    }
                     var genre = baseRows[baseIndex][3].trim().toLowerCase();
-                    var label = genre === 'house' ? 'HOUSE' :
-                        (genre === 'trance' ? 'TRANCE' :
-                            (genre === 're' ? 'RE' : (genre === 'chill' ? 'CHILL' : '')));
-                    var name = baseRows[baseIndex][0].trim().toLowerCase();
-                    if (label && !categories[name]) {
-                        categories[name] = label;
-                        categories[name.replace(/\.mp3$/i, '')] = label;
+                    var label = categoryLabelForGenre(genre);
+                    var info = {
+                        category: label,
+                        style: styleLabelForGenre(genre),
+                        added: parseInt(baseRows[baseIndex][2], 10) || 0
+                    };
+                    if (!tracks[baseName] && !tracks[baseName.replace(/\.mp3$/i, '')]) {
+                        tracks[baseName] = info;
+                        tracks[baseName.replace(/\.mp3$/i, '')] = info;
                     }
                 }
             }
-            trackCategoryMap = failed ? null : categories;
-            trackCategoryLoading = false;
-            var callbacks = trackCategoryCallbacks;
-            trackCategoryCallbacks = [];
+            trackInfoMap = failed ? null : tracks;
+            trackInfoLoading = false;
+            var callbacks = trackInfoCallbacks;
+            trackInfoCallbacks = [];
             for (var callbackIndex = 0; callbackIndex < callbacks.length; callbackIndex++) {
                 var request = callbacks[callbackIndex];
-                request.callback(categoryForTrackName(request.name));
+                request.callback(trackInfoForName(request.name));
             }
         }
         getText(legacyUrl('data/base.txt'), function (error, text) {
@@ -3661,10 +3785,24 @@
         });
     }
 
-    function categoryForTrackName(trackName) {
+    function trackInfoForName(trackName) {
+        if (!trackInfoMap) {
+            return null;
+        }
         var key = String(trackName || '').trim().toLowerCase();
         var withoutExtension = key.replace(/\.mp3$/i, '');
-        return trackCategoryMap && (trackCategoryMap[key] || trackCategoryMap[withoutExtension]) || '';
+        return trackInfoMap[key] || trackInfoMap[withoutExtension] || null;
+    }
+
+    function getTrackCategory(trackName, callback) {
+        getTrackInfo(trackName, function (info) {
+            callback(info ? info.category : '');
+        });
+    }
+
+    function categoryForTrackName(trackName) {
+        var info = trackInfoForName(trackName);
+        return info ? info.category : '';
     }
 
     function normalizeShowTitle(value) {
@@ -3706,7 +3844,7 @@
                 }
             }
 
-            callback(matched ? legacyUrl('img/shows/' + encodeURIComponent(matched.author) + '.jpg') : null);
+            callback(matched ? showLogoUrl(matched.author) : null);
         });
     }
 
@@ -3869,7 +4007,8 @@
                 '<div class="track-meta"><span class="track-time">' + escapeHtml(track.time) + '</span>' +
                 '<strong><a class="track-page-link" data-page="track" href="' + escapeHtml(trackPath(track.catalogName || track.name)) + '">' + escapeHtml(track.title || track.name) + '</a></strong>' +
                 '<span class="track-artist">' + escapeHtml(track.artist || 'LUGA RADIO playlist') + '</span>' +
-                '<span class="track-mixshow-badge" hidden>MIXSHOW</span></div>' +
+                '<span class="track-mixshow-badge" hidden>MIXSHOW</span>' +
+                '<div class="track-row-labels" hidden></div></div>' +
                 '<div class="track-row-actions track-list-actions">' + trackActionsToggleMarkup(menuId, track.name) +
                 '<div class="track-action-list" id="' + menuId + '" role="group" aria-label="Track actions">' +
                 '<button type="button" class="icon-action" data-action="like-track" data-track="' + escapeHtml(track.catalogName || track.name) + '" aria-label="Like track" title="Like">♡</button>' +
@@ -3888,13 +4027,29 @@
                 focusTarget.focus({ preventScroll: true });
             }
         }
-        var mixshowBadges = target.querySelectorAll('.track-mixshow-badge');
-        for (var badgeIndex = 0; badgeIndex < mixshowBadges.length; badgeIndex++) {
-            (function (badge, historyTrack) {
-                getTrackCategory(historyTrack.catalogName || historyTrack.name, function (category) {
-                    if (document.documentElement.contains(badge) && category === 'MIXSHOW') {
-                        badge.hidden = false;
-                        var row = badge.parentNode.parentNode;
+        var historyRows = target.querySelectorAll('.track-row');
+        var historyNow = Math.floor(Date.now() / 1000);
+        for (var rowIndex = 0; rowIndex < historyRows.length; rowIndex++) {
+            (function (row) {
+                var trackIndex = trackKeys.indexOf(row.getAttribute('data-history-track'));
+                var historyTrack = trackIndex > -1 ? tracks[trackIndex] : null;
+                if (!historyTrack) {
+                    return;
+                }
+                getTrackInfo(historyTrack.catalogName || historyTrack.name, function (info) {
+                    if (!document.documentElement.contains(row)) {
+                        return;
+                    }
+                    var streamGenre = historyTrack.style ? String(historyTrack.style).trim().toLowerCase() : '';
+                    var streamStyle = streamGenre ? styleLabelForGenre(streamGenre) : '';
+                    var categoryLabel = info ? info.category : (streamGenre ? categoryLabelForGenre(streamGenre) : '');
+                    var styleText = streamStyle || (info ? info.style : '');
+                    var addedAt = info ? info.added : 0;
+                    var badge = row.querySelector('.track-mixshow-badge');
+                    if (categoryLabel === 'MIXSHOW') {
+                        if (badge) {
+                            badge.hidden = false;
+                        }
                         var episodeUrl = episodePath(historyTrack.catalogName || historyTrack.name);
                         var links = row.querySelectorAll('.track-page-link');
                         for (var linkIndex = 0; linkIndex < links.length; linkIndex++) {
@@ -3907,8 +4062,20 @@
                             shareButton.setAttribute('data-share-url', absoluteUrl(episodeUrl));
                         }
                     }
+                    var labels = row.querySelector('.track-row-labels');
+                    if (labels) {
+                        var labelsHtml = '';
+                        if (categoryLabel !== 'MIXSHOW' && styleText) {
+                            labelsHtml += trackStyleBadge(styleText);
+                        }
+                        if (isNewTop40Track(addedAt, historyNow)) {
+                            labelsHtml += '<span class="chart-new-badge track-new-badge" title="Recently added to the catalogue">NEW</span>';
+                        }
+                        labels.innerHTML = labelsHtml;
+                        labels.hidden = !labelsHtml;
+                    }
                 });
-            }(mixshowBadges[badgeIndex], tracks[badgeIndex]));
+            }(historyRows[rowIndex]));
         }
         var artworkImages = target.querySelectorAll('[data-history-artwork]');
         for (var imageIndex = 0; imageIndex < artworkImages.length; imageIndex++) {
@@ -4173,7 +4340,7 @@
             }
             var onAir = show.day === today && show.weeks[currentWeek] === '1' &&
                 minutesNow >= showMinutes && minutesNow < nextMinutes;
-            var imageUrl = legacyUrl('img/shows/' + encodeURIComponent(show.author) + '.jpg');
+            var imageUrl = showLogoUrl(show.author);
             var display = scheduleDisplay(show);
             html += '<article class="show-row' + (onAir ? ' is-on-air' : '') + '">' +
                 '<a class="show-row-link" data-page="podcasts" href="' + showEpisodeUrl(show) + '">' +
@@ -4622,7 +4789,7 @@
         for (var i = 0; i < episodes.length; i++) {
             var episode = episodes[i];
             var artist = showName || episode.title.split(' - ')[0] || 'LUGA RADIO';
-            var cover = legacyUrl('img/shows/' + encodeURIComponent(artist) + '.jpg');
+            var cover = showLogoUrl(artist);
             var waveform = getPodcastWaveformUrl(episode.title);
             var menuId = 'podcast-actions-' + i;
             var podcastData = ' data-url="' + escapeHtml(episode.url) + '" data-title="' + escapeHtml(episode.title) +
@@ -4653,7 +4820,7 @@
         for (var i = 0; i < episodes.length; i++) {
             var episode = episodes[i];
             var artist = showName || episode.title.split(' - ')[0] || 'LUGA RADIO';
-            var cover = legacyUrl('img/shows/' + encodeURIComponent(artist) + '.jpg');
+            var cover = showLogoUrl(artist);
             var waveform = getPodcastWaveformUrl(episode.title);
             var menuId = 'mixshow-podcast-actions-' + i;
             var podcastData = ' data-url="' + escapeHtml(episode.url) + '" data-title="' + escapeHtml(episode.title) +
@@ -4724,7 +4891,7 @@
                 var totalLikes = showEpisodes.reduce(function (sum, episode) {
                     return sum + episode.likes;
                 }, 0);
-                var cover = legacyUrl('img/shows/' + encodeURIComponent(showName) + '.jpg');
+                var cover = showLogoUrl(showName);
                 var description = mixshow.description ?
                     '<p class="mixshow-description">' + escapeHtml(mixshow.description).replace(/\n/g, '<br>') + '</p>' : '';
                 var showSchedule = matchingShows.filter(function (show) {
@@ -5228,7 +5395,7 @@
     function renderAccountPage(target, profile) {
         var username = profile.username || '';
         var level = parseInt(profile.level, 10) || 0;
-        var role = level === 1 ? 'Admin' : (level === 2 ? 'Pro' : 'User');
+        var role = level === 1 ? 'Admin' : (level === 2 ? 'Resident DJ' : 'User');
 
         var avatarMarkup = profile.avatar_url ?
             '<img id="profile-avatar-preview" class="profile-avatar-image" src="' + escapeHtml(legacyUrl(profile.avatar_url.replace(/^\/+/, ''))) + '" alt="Profile avatar">' :
@@ -5381,8 +5548,15 @@
     function applyAdminNotifyBadges() {
         var total = adminNotify.guest + adminNotify.chat;
         setBadge(document.getElementById('account-navigation-link'), total);
-        setBadge(document.querySelector('[data-admin-section="chat"]'), adminNotify.chat);
+        var chatButton = document.querySelector('[data-admin-section="chat"]');
+        setBadge(chatButton, adminNotify.chat);
         setBadge(document.querySelector('[data-admin-section="guest_submissions"]'), adminNotify.guest);
+        var messagingGroup = chatButton && chatButton.closest ? chatButton.closest('.user-pill-group') : null;
+        var messagingSummary = messagingGroup ? messagingGroup.querySelector('summary') : null;
+        if (messagingSummary) {
+            setBadge(messagingSummary, adminNotify.chat);
+            messagingSummary.classList.toggle('has-notification', adminNotify.chat > 0);
+        }
         var link = document.getElementById('account-navigation-link');
         if (link) {
             var base = 'User menu: ' + getUserName();
@@ -5436,7 +5610,8 @@
     }
 
     function openAdminSection(section) {
-        if (getUserLevel() !== 1) {
+        var level = getUserLevel();
+        if (level !== 1 && !(level === 2 && (section === 'resident' || section === 'listeners' || section === 'mix_upload'))) {
             showToast('This section is restricted to Admin accounts.');
             return;
         }
@@ -5465,7 +5640,17 @@
         }
         panel.innerHTML = '<div class="loading-state"><span class="loading-spinner"></span><span>Loading administration tools…</span></div>';
         updateAccountMenuSelection();
-        updateAdminNotifications();
+        if (level === 1) {
+            updateAdminNotifications();
+        }
+        if (section === 'resident') {
+            loadResidentPanel(panel, requestId);
+            return;
+        }
+        if (section === 'mix_upload') {
+            loadMixUploadPanel(panel, requestId);
+            return;
+        }
 
         if (scan) {
             adminToolsRequest('POST', '', {
@@ -5567,11 +5752,18 @@
                 if (!isAdminSectionCurrent(panel, requestId)) {
                     return;
                 }
+                var residentView = level === 2;
                 if (status < 200 || status >= 300 || !data || !data.daily) {
-                    renderAdminPanelMessage(panel, 'Listener statistics are temporarily unavailable' + (data && data.error ? ' (' + data.error + ')' : status ? ' (HTTP ' + status + ')' : '') + '.', true);
+                    var listenerError = 'Listener statistics are temporarily unavailable' + (data && data.error ? ' (' + data.error + ')' : status ? ' (HTTP ' + status + ')' : '') + '.';
+                    if (residentView) {
+                        panel.innerHTML = '<div class="section-heading"><div><p class="eyebrow">RESIDENT DJ</p><h2>Listeners</h2></div></div>' +
+                            '<div class="notice notice-error">' + escapeHtml(listenerError) + '</div>';
+                    } else {
+                        renderAdminPanelMessage(panel, listenerError, true);
+                    }
                     return;
                 }
-                panel.innerHTML = '<div class="section-heading"><div><p class="eyebrow">ADMINISTRATION</p><h2>Listeners</h2></div></div><div id="admin-listener-stats"></div>';
+                panel.innerHTML = '<div class="section-heading"><div><p class="eyebrow">' + (residentView ? 'RESIDENT DJ' : 'ADMINISTRATION') + '</p><h2>Listeners</h2></div></div><div id="admin-listener-stats"></div>';
                 renderAdminStats(document.getElementById('admin-listener-stats'), data);
             });
             return;
@@ -5586,7 +5778,7 @@
                 return;
             }
             if (section === 'users') {
-                renderAdminUsers(panel, data.users || []);
+                renderAdminUsers(panel, data.users || [], data.shows || []);
             } else if (section === 'schedule') {
                 renderAdminSchedule(panel, data.shows || []);
             } else if (section === 'chat') {
@@ -6263,6 +6455,12 @@
     }
 
     function getAdminErrorMessage(data, status) {
+        if (data && data.error === 'forbidden_track') {
+            return 'This comment belongs to a track outside your mixshows.';
+        }
+        if (data && data.error === 'resident_required') {
+            return 'This section is available for Resident DJ accounts only.';
+        }
         if (data && data.error === 'ip_logs_unavailable') {
             return 'IP log files are not configured on this server. Configure the stream log paths before using this section.';
         }
@@ -6747,7 +6945,8 @@
         });
     }
 
-    function renderAdminUsers(panel, users) {
+    function renderAdminUsers(panel, users, allShows) {
+        allShows = allShows || [];
         var html = '<div class="section-heading"><div><p class="eyebrow">ADMINISTRATION</p><h2>Users</h2></div></div>' +
             '<div class="admin-record-list">';
         for (var i = 0; i < users.length; i++) {
@@ -6755,14 +6954,37 @@
             var countryCode = /^[A-Za-z]{2}$/.test(user.country || '') ? user.country.toLowerCase() : '';
             var flag = countryCode ? '<img class="admin-user-flag" src="https://flagcdn.com/w40/' + countryCode + '.png" alt="' + escapeHtml(user.country) + '" title="' + escapeHtml(user.country) + '" loading="lazy">' : '<span class="admin-user-flag is-empty"></span>';
             var avatar = renderChatAvatar(user.username).replace('class="chat-avatar"', 'class="admin-user-avatar"');
+            var userShows = user.shows || [];
+            var showChecks = '';
+            if (allShows.length) {
+                for (var si = 0; si < allShows.length; si++) {
+                    var bound = false;
+                    for (var ui = 0; ui < userShows.length; ui++) {
+                        if (String(userShows[ui].author).toLowerCase() === String(allShows[si].author).toLowerCase() &&
+                                String(userShows[ui].title).toLowerCase() === String(allShows[si].title).toLowerCase()) {
+                            bound = true;
+                            break;
+                        }
+                    }
+                    showChecks += '<label class="admin-user-show"><input type="checkbox" class="admin-user-show-input"' +
+                        ' data-show-author="' + escapeHtml(allShows[si].author) + '"' +
+                        ' data-show-title="' + escapeHtml(allShows[si].title) + '"' + (bound ? ' checked' : '') + '>' +
+                        '<span><strong>' + escapeHtml(allShows[si].title) + '</strong> <small>' + escapeHtml(allShows[si].author) + '</small></span></label>';
+                }
+            } else {
+                showChecks = '<p class="admin-cover-hint">There are no mixshows in the Air Schedule yet.</p>';
+            }
             html += '<details class="admin-row admin-user-row" data-username="' + escapeHtml(user.username) + '"><summary>' + flag + avatar + '<strong>' + escapeHtml(user.username) + '</strong>' +
-                '<small>' + escapeHtml(formatDate(user.last_login) || '—') + '</small></summary>' +
+                '<small>' + escapeHtml(formatDate(user.last_login) || '—') + (user.level === 2 ? ' · Resident DJ' : '') + '</small></summary>' +
                 '<form class="admin-record admin-user-record" data-admin-submit="update_user">' +
                 '<input type="hidden" name="username" value="' + escapeHtml(user.username) + '">' +
                 '<div class="admin-user-photo">' + avatar + '<label class="secondary-button admin-avatar-label">Change photo<input class="admin-avatar-file" type="file" accept="image/jpeg,image/png,image/gif" hidden></label><small class="admin-avatar-status" role="status"></small></div>' +
                 '<label>Email<input name="email" type="email" maxlength="254" value="' + escapeHtml(user.email) + '"></label>' +
                 '<label>Country<select name="country" class="admin-country-select" data-country="' + escapeHtml(user.country || '') + '"></select></label>' +
-                '<label>Access level<select name="level"><option value="0"' + (user.level === 0 ? ' selected' : '') + '>User</option><option value="1"' + (user.level === 1 ? ' selected' : '') + '>Admin</option><option value="2"' + (user.level === 2 ? ' selected' : '') + '>Pro</option></select></label>' +
+                '<label>Access level<select name="level"><option value="0"' + (user.level === 0 ? ' selected' : '') + '>User</option><option value="1"' + (user.level === 1 ? ' selected' : '') + '>Admin</option><option value="2"' + (user.level === 2 ? ' selected' : '') + '>Resident DJ</option></select></label>' +
+                '<fieldset class="admin-user-shows" data-resident-shows' + (user.level === 2 ? '' : ' hidden') + '><legend>Resident DJ mixshows</legend>' +
+                '<div class="admin-user-show-list">' + showChecks + '</div>' +
+                '<small class="admin-cover-hint">Residents can edit the description and logo of the selected mixshows and moderate comments on their episodes.</small></fieldset>' +
                 '<label>Set new password<input name="new_password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Leave blank to keep current"></label>' +
                 '<p class="admin-user-dates"><span>Registered: <strong>' + escapeHtml(formatDate(user.registered) || '—') + '</strong></span><span>Last login: <strong>' + escapeHtml(formatDate(user.last_login) || '—') + '</strong></span></p>' +
                 '<button class="primary-button" type="submit">Save user</button>' +
@@ -6789,6 +7011,13 @@
                 row.querySelector('.admin-avatar-file').addEventListener('change', function () {
                     uploadAdminUserAvatar(row, this);
                 });
+                var levelSelect = row.querySelector('select[name="level"]');
+                var showsBox = row.querySelector('[data-resident-shows]');
+                if (levelSelect && showsBox) {
+                    levelSelect.addEventListener('change', function () {
+                        showsBox.hidden = this.value !== '2';
+                    });
+                }
             })(rows[r]);
         }
     }
@@ -6850,6 +7079,12 @@
         for (var l = 0; l < logoInputs.length; l++) {
             logoInputs[l].addEventListener('change', function () {
                 uploadAdminShowLogo(this.closest('.admin-show-row'), this);
+            });
+        }
+        var logoPasteButtons = panel.querySelectorAll('.admin-logo-paste');
+        for (var lp = 0; lp < logoPasteButtons.length; lp++) {
+            logoPasteButtons[lp].addEventListener('click', function () {
+                pasteAdminShowLogo(this.closest('.admin-show-row'));
             });
         }
     }
@@ -6953,6 +7188,15 @@
         loadProposals('pending');
     }
 
+    function setOrphanStatus(element, text, kind) {
+        element.textContent = text;
+        element.className = 'form-status ' + (kind || '');
+    }
+
+    function orphanSizeKb(size) {
+        return Math.max(1, Math.round((size || 0) / 1024));
+    }
+
     function renderAdminCoverFinder(panel) {
         panel.innerHTML = '<div class="section-heading"><div><p class="eyebrow">ADMINISTRATION</p><h2>Auto-find covers</h2></div></div>' +
             '<p class="admin-cover-hint">Automatically searches iTunes, Deezer and Cover Art Archive (MusicBrainz) for tracks that are missing a cover and stores the best match locally.</p>' +
@@ -6962,7 +7206,32 @@
             '<button class="secondary-button" type="button" id="cover-finder-stop" disabled>Stop</button>' +
             '</div>' +
             '<p class="form-status cover-finder-status" role="status"></p>' +
-            '<div class="cover-finder-progress"></div>';
+            '<div class="cover-finder-progress"></div>' +
+            '<h3 class="cover-finder-subtitle">Tracks without covers</h3>' +
+            '<p class="admin-cover-hint">Tracks in the active base that still have no stored cover. You can request a cover for a single track.</p>' +
+            '<div class="cover-finder-controls">' +
+            '<button class="secondary-button" type="button" id="missing-covers-scan">Show tracks without covers</button>' +
+            '</div>' +
+            '<p class="form-status missing-covers-status" role="status"></p>' +
+            '<div class="admin-cover-list missing-covers-list"></div>' +
+            '<div class="cover-finder-orphans">' +
+            '<h3 class="cover-finder-subtitle">Orphan covers</h3>' +
+            '<p class="admin-cover-hint">Cover images that no active track uses (removed or inactive tracks, files missing from the index).</p>' +
+            '<div class="cover-finder-controls">' +
+            '<button class="secondary-button" type="button" id="orphan-covers-scan">Check orphan covers</button>' +
+            '<button class="admin-danger-button" type="button" id="orphan-covers-delete" disabled>Delete all orphan covers</button>' +
+            '</div>' +
+            '<p class="form-status orphan-covers-status" role="status"></p>' +
+            '<div class="admin-cover-list orphan-cover-list"></div>' +
+            '</div>' +
+            '<h3 class="cover-finder-subtitle">Covers of inactive tracks</h3>' +
+            '<p class="admin-cover-hint">Cover images for tracks that are still in the base but marked inactive (their mp3 file is gone).</p>' +
+            '<div class="cover-finder-controls">' +
+            '<button class="secondary-button" type="button" id="inactive-covers-scan">Show inactive covers</button>' +
+            '<button class="admin-danger-button" type="button" id="inactive-covers-delete" disabled>Delete all inactive covers</button>' +
+            '</div>' +
+            '<p class="form-status inactive-covers-status" role="status"></p>' +
+            '<div class="admin-cover-list inactive-cover-list"></div>';
         
         var stats = panel.querySelector('.cover-finder-stats');
         var status = panel.querySelector('.cover-finder-status');
@@ -6981,13 +7250,104 @@
                 }
                 var s = data.stats || {};
                 stats.innerHTML = '<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px;">' +
-                    '<article class="stat-card"><span>Total tracks</span><strong>' + (s.total_tracks || 0) + '</strong></article>' +
-                    '<article class="stat-card"><span>Covers found</span><strong>' + (s.covers_found || 0) + '</strong></article>' +
+                    '<article class="stat-card"><span>Active tracks</span><strong>' + (s.total_tracks || 0) + '</strong></article>' +
+                    '<article class="stat-card"><span>Covers stored</span><strong>' + (s.covers_found || 0) + '</strong></article>' +
+                    '<article class="stat-card"><span>Active covers</span><strong>' + (s.active_covers || 0) + '</strong></article>' +
+                    '<article class="stat-card"><span>Unused covers</span><strong>' + (s.unused_covers || 0) + '</strong></article>' +
                     '<article class="stat-card"><span>Missing covers</span><strong>' + (s.missing || 0) + '</strong></article>' +
                     '<article class="stat-card"><span>Coverage</span><strong>' + (s.coverage_percent || 0) + '%</strong></article>' +
                     '</div>';
             });
         }
+
+        // ---- Tracks without covers: list and per-track "Find cover" requests ----
+        var missingScanBtn = panel.querySelector('#missing-covers-scan');
+        var missingStatus = panel.querySelector('.missing-covers-status');
+        var missingList = panel.querySelector('.missing-covers-list');
+
+        function updateMissingCoversStatus() {
+            var openRows = missingList.querySelectorAll('.missing-cover-row:not(.is-covered)').length;
+            if (!openRows) {
+                setOrphanStatus(missingStatus, 'All listed tracks now have covers.', 'notice notice-success');
+                return;
+            }
+            setOrphanStatus(missingStatus, openRows + ' track' + (openRows === 1 ? '' : 's') + ' without covers.', 'notice notice-warning');
+        }
+
+        function findMissingCover(button) {
+            var row = button.closest ? button.closest('.missing-cover-row') : null;
+            if (!row || button.disabled) {
+                return;
+            }
+            var track = row.getAttribute('data-track');
+            var rowStatus = row.querySelector('.missing-cover-row-status');
+            var trackLabel = String(track).replace(/\.mp3$/i, '');
+            button.disabled = true;
+            rowStatus.textContent = 'Searching…';
+            requestJson('GET', rootUrl('admin_tools.php?section=cover_finder&action=find_one&track=' + encodeURIComponent(track)), null, getToken(), function (code, data) {
+                if (code < 200 || code >= 300 || !data || !data.ok) {
+                    button.disabled = false;
+                    rowStatus.textContent = 'Error: ' + getAdminErrorMessage(data, code);
+                    showToast('Cover search failed: ' + getAdminErrorMessage(data, code));
+                    return;
+                }
+                if (data.found) {
+                    row.classList.add('is-covered');
+                    rowStatus.textContent = 'Cover added';
+                    button.textContent = 'Added';
+                    showToast('Cover added for ' + trackLabel + '.');
+                    loadStats();
+                    updateMissingCoversStatus();
+                    return;
+                }
+                button.disabled = false;
+                rowStatus.textContent = 'No cover found';
+                showToast('No cover found for ' + trackLabel + '.');
+            });
+        }
+
+        function renderMissingCovers(tracks) {
+            if (!tracks.length) {
+                missingList.innerHTML = '';
+                return;
+            }
+            var html = '';
+            for (var i = 0; i < tracks.length; i++) {
+                var item = tracks[i];
+                html += '<article class="admin-cover-row orphan-row missing-cover-row" data-track="' + escapeHtml(item.name) + '">' +
+                    '<div class="orphan-row-main"><div class="orphan-row-copy"><strong>' +
+                    escapeHtml(String(item.name).replace(/\.mp3$/i, '')) + '</strong><small>' + escapeHtml(item.genre || 'no genre') + '</small></div></div>' +
+                    '<div class="admin-cover-actions"><button class="secondary-button missing-cover-find" type="button">Find cover</button>' +
+                    '<small class="missing-cover-row-status" role="status"></small></div>' +
+                    '</article>';
+            }
+            missingList.innerHTML = html;
+            var buttons = missingList.querySelectorAll('.missing-cover-find');
+            for (var b = 0; b < buttons.length; b++) {
+                buttons[b].addEventListener('click', function () {
+                    findMissingCover(this);
+                });
+            }
+        }
+
+        function scanMissingCovers() {
+            setOrphanStatus(missingStatus, 'Loading tracks without covers…', '');
+            requestJson('GET', rootUrl('admin_tools.php?section=cover_finder&action=missing'), null, getToken(), function (code, data) {
+                if (code < 200 || code >= 300 || !data || !data.ok) {
+                    setOrphanStatus(missingStatus, 'Could not load the track list: ' + getAdminErrorMessage(data, code), 'notice notice-error');
+                    return;
+                }
+                var tracks = data.tracks || [];
+                renderMissingCovers(tracks);
+                if (!tracks.length) {
+                    setOrphanStatus(missingStatus, 'All active tracks already have covers.', 'notice notice-info');
+                    return;
+                }
+                setOrphanStatus(missingStatus, tracks.length + ' track' + (tracks.length === 1 ? '' : 's') + ' without covers.', 'notice notice-warning');
+            });
+        }
+
+        missingScanBtn.addEventListener('click', scanMissingCovers);
 
         var runTotal = 0;
         var processedTotal = 0;
@@ -7106,6 +7466,198 @@
 
         stopBtn.disabled = true;
 
+        // ---- Orphan covers: stored covers whose track is gone from the base ----
+        var orphanCoverScanBtn = panel.querySelector('#orphan-covers-scan');
+        var orphanCoverDeleteBtn = panel.querySelector('#orphan-covers-delete');
+        var orphanCoverStatus = panel.querySelector('.orphan-covers-status');
+        var orphanCoverList = panel.querySelector('.orphan-cover-list');
+        var orphanCovers = [];
+
+        function renderOrphanCovers() {
+            if (!orphanCovers.length) {
+                orphanCoverList.innerHTML = '';
+                orphanCoverDeleteBtn.disabled = true;
+                return;
+            }
+            var html = '';
+            for (var i = 0; i < orphanCovers.length; i++) {
+                var item = orphanCovers[i];
+                var meta = item.file + ' · ' + orphanSizeKb(item.size) + ' KB';
+                if (!item.indexed) {
+                    meta += ' · not in index';
+                }
+                if (!item.file_exists) {
+                    meta += ' · image file missing';
+                }
+                html += '<article class="admin-cover-row orphan-row" data-file="' + escapeHtml(item.file) + '">' +
+                    '<div class="orphan-row-main">' +
+                    (item.file_exists ? '<img class="orphan-thumb" src="' + escapeHtml(legacyUrl(item.url)) + '" alt="" loading="lazy">' : '') +
+                    '<div class="orphan-row-copy"><strong>' + escapeHtml(item.name) + '</strong><small>' + escapeHtml(meta) + '</small></div>' +
+                    '</div>' +
+                    '<div class="admin-cover-actions"><button class="admin-danger-button orphan-remove" type="button">Delete</button></div>' +
+                    '</article>';
+            }
+            orphanCoverList.innerHTML = html;
+            var buttons = orphanCoverList.querySelectorAll('.orphan-remove');
+            for (var b = 0; b < buttons.length; b++) {
+                buttons[b].addEventListener('click', function () {
+                    var row = this.closest ? this.closest('.orphan-row') : null;
+                    if (!row) {
+                        return;
+                    }
+                    deleteCoverFiles([row.getAttribute('data-file')], orphanCoverStatus, function () { scanOrphanCovers(); });
+                });
+            }
+            orphanCoverDeleteBtn.disabled = false;
+        }
+
+        function deleteCoverFiles(files, statusEl, done, totals) {
+            totals = totals || { deleted: 0, failed: 0 };
+            if (!files.length) {
+                if (done) {
+                    done(totals);
+                }
+                return;
+            }
+            var batch = files.slice(0, 100);
+            var rest = files.slice(100);
+            setOrphanStatus(statusEl, 'Deleting covers…', '');
+            requestJson('POST', rootUrl('admin_tools.php'), JSON.stringify({ action: 'orphan_cover_delete', files: batch }), getToken(), function (code, data) {
+                if (code < 200 || code >= 300 || !data || !data.ok) {
+                    var errorMessage = 'Could not delete covers: ' + getAdminErrorMessage(data, code);
+                    setOrphanStatus(statusEl, errorMessage, 'notice notice-error');
+                    showToast(errorMessage);
+                    return;
+                }
+                totals.deleted += parseInt(data.deleted, 10) || 0;
+                totals.failed += data.failed ? data.failed.length : 0;
+                if (rest.length) {
+                    deleteCoverFiles(rest, statusEl, done, totals);
+                    return;
+                }
+                var message = 'Deleted ' + totals.deleted + ' cover' + (totals.deleted === 1 ? '' : 's') +
+                    (totals.failed ? ', ' + totals.failed + ' could not be deleted' : '') + '.';
+                setOrphanStatus(statusEl, message, totals.failed ? 'notice notice-warning' : 'notice notice-success');
+                showToast(message);
+                if (done) {
+                    done(totals);
+                }
+            });
+        }
+
+        function scanOrphanCovers() {
+            setOrphanStatus(orphanCoverStatus, 'Checking stored covers…', '');
+            requestJson('GET', rootUrl('admin_tools.php?section=cover_finder&action=orphan_covers'), null, getToken(), function (code, data) {
+                if (code < 200 || code >= 300 || !data || !data.ok) {
+                    setOrphanStatus(orphanCoverStatus, 'Could not check covers: ' + getAdminErrorMessage(data, code), 'notice notice-error');
+                    return;
+                }
+                orphanCovers = data.orphans || [];
+                renderOrphanCovers();
+                if (!orphanCovers.length) {
+                    setOrphanStatus(orphanCoverStatus, 'No orphan covers: every stored cover belongs to an active track.', 'notice notice-info');
+                    return;
+                }
+                setOrphanStatus(orphanCoverStatus, orphanCovers.length + ' orphan cover' +
+                    (orphanCovers.length === 1 ? '' : 's') + ' found (' + (data.covers_total || 0) + ' stored in total).', 'notice notice-warning');
+            });
+        }
+
+        orphanCoverScanBtn.addEventListener('click', scanOrphanCovers);
+        orphanCoverDeleteBtn.addEventListener('click', function () {
+            if (!orphanCovers.length) {
+                return;
+            }
+            if (!window.confirm('Delete all ' + orphanCovers.length + ' orphan cover(s) from the server?')) {
+                return;
+            }
+            var files = [];
+            for (var i = 0; i < orphanCovers.length; i++) {
+                files.push(orphanCovers[i].file);
+            }
+            orphanCoverDeleteBtn.disabled = true;
+            deleteCoverFiles(files, orphanCoverStatus, function () {
+                scanOrphanCovers();
+                loadStats();
+            });
+        });
+
+        // ---- Covers of inactive tracks ----
+        var inactiveScanBtn = panel.querySelector('#inactive-covers-scan');
+        var inactiveDeleteBtn = panel.querySelector('#inactive-covers-delete');
+        var inactiveStatus = panel.querySelector('.inactive-covers-status');
+        var inactiveList = panel.querySelector('.inactive-cover-list');
+        var inactiveCovers = [];
+
+        function renderInactiveCovers() {
+            if (!inactiveCovers.length) {
+                inactiveList.innerHTML = '';
+                inactiveDeleteBtn.disabled = true;
+                return;
+            }
+            var html = '';
+            for (var i = 0; i < inactiveCovers.length; i++) {
+                var item = inactiveCovers[i];
+                html += '<article class="admin-cover-row orphan-row" data-file="' + escapeHtml(item.file) + '">' +
+                    '<div class="orphan-row-main">' +
+                    (item.file_exists ? '<img class="orphan-thumb" src="' + escapeHtml(legacyUrl(item.url)) + '" alt="" loading="lazy">' : '') +
+                    '<div class="orphan-row-copy"><strong>' + escapeHtml(item.name) + '</strong><small>' +
+                    escapeHtml(item.file + ' · ' + orphanSizeKb(item.size) + ' KB' + (item.file_exists ? '' : ' · image file missing')) +
+                    '</small></div></div>' +
+                    '<div class="admin-cover-actions"><button class="admin-danger-button inactive-remove" type="button">Delete</button></div>' +
+                    '</article>';
+            }
+            inactiveList.innerHTML = html;
+            var buttons = inactiveList.querySelectorAll('.inactive-remove');
+            for (var b = 0; b < buttons.length; b++) {
+                buttons[b].addEventListener('click', function () {
+                    var row = this.closest ? this.closest('.orphan-row') : null;
+                    if (!row) {
+                        return;
+                    }
+                    deleteCoverFiles([row.getAttribute('data-file')], inactiveStatus, function () { scanInactiveCovers(); });
+                });
+            }
+            inactiveDeleteBtn.disabled = false;
+        }
+
+        function scanInactiveCovers() {
+            setOrphanStatus(inactiveStatus, 'Checking inactive covers…', '');
+            requestJson('GET', rootUrl('admin_tools.php?section=cover_finder&action=inactive_covers'), null, getToken(), function (code, data) {
+                if (code < 200 || code >= 300 || !data || !data.ok) {
+                    setOrphanStatus(inactiveStatus, 'Could not check covers: ' + getAdminErrorMessage(data, code), 'notice notice-error');
+                    return;
+                }
+                inactiveCovers = data.covers || [];
+                renderInactiveCovers();
+                if (!inactiveCovers.length) {
+                    setOrphanStatus(inactiveStatus, 'No inactive tracks have stored covers.', 'notice notice-info');
+                    return;
+                }
+                setOrphanStatus(inactiveStatus, inactiveCovers.length + ' cover' +
+                    (inactiveCovers.length === 1 ? '' : 's') + ' of inactive tracks found.', 'notice notice-warning');
+            });
+        }
+
+        inactiveScanBtn.addEventListener('click', scanInactiveCovers);
+        inactiveDeleteBtn.addEventListener('click', function () {
+            if (!inactiveCovers.length) {
+                return;
+            }
+            if (!window.confirm('Delete all ' + inactiveCovers.length + ' cover(s) of inactive tracks from the server?')) {
+                return;
+            }
+            var files = [];
+            for (var i = 0; i < inactiveCovers.length; i++) {
+                files.push(inactiveCovers[i].file);
+            }
+            inactiveDeleteBtn.disabled = true;
+            deleteCoverFiles(files, inactiveStatus, function () {
+                scanInactiveCovers();
+                loadStats();
+            });
+        });
+
         loadStats();
     }
 
@@ -7145,6 +7697,7 @@
                     '<figure><img class="admin-cover-local" alt="" ' + (tracks[i].cover ? 'src="' + escapeHtml(legacyUrl(tracks[i].cover)) + '"' : 'hidden') + '><figcaption class="admin-cover-local-caption">' + (tracks[i].cover ? 'Uploaded by admin' : 'No uploaded cover') + '</figcaption></figure>' +
                     '<figure><img class="admin-cover-web" alt="" hidden><figcaption class="admin-cover-web-caption">Searching the internet…</figcaption></figure></div>' +
                     '<div class="admin-cover-actions"><label class="secondary-button admin-avatar-label">Replace cover<input class="admin-cover-file" type="file" accept="image/jpeg,image/png,image/gif" hidden></label>' +
+                    '<button class="secondary-button admin-cover-paste" type="button" title="Paste a copied image from the clipboard">Paste from clipboard</button>' +
                     '<button class="admin-danger-button admin-cover-delete" type="button"' + (tracks[i].cover ? '' : ' hidden') + '>Remove uploaded cover</button>' +
                     '<small class="admin-cover-row-status" role="status"></small></div></article>';
             }
@@ -7169,41 +7722,56 @@
                     webCaption.textContent = 'Nothing found on the internet';
                 }
             });
-            row.querySelector('.admin-cover-file').addEventListener('change', function () {
-                var input = this;
-                var file = input.files && input.files.length ? input.files[0] : null;
+            function saveCroppedCover(blob, done) {
+                var formData = new FormData();
+                formData.append('avatar', blob, 'cover.jpg');
+                rowStatus.textContent = 'Uploading…';
+                request('POST', rootUrl('admin_tools.php?action=track_cover&track=' + encodeURIComponent(track)), formData, {
+                    Authorization: 'Bearer ' + getToken()
+                }, function (code, responseText) {
+                    var data = null;
+                    try { data = JSON.parse(responseText); } catch (error) { data = null; }
+                    if (code < 200 || code >= 300 || !data || !data.ok) {
+                        rowStatus.textContent = 'The cover could not be saved' + (data && data.error ? ' (' + data.error + ')' : '') + '.';
+                        done(false);
+                        return;
+                    }
+                    done(true);
+                    resetLocalCovers();
+                    search();
+                });
+            }
+            function openCropperFor(file) {
                 if (!file) {
                     return;
                 }
-                if (!/^image\/(jpeg|png|gif)$/.test(file.type) || file.size > 10485760) {
+                var fileType = file.type || 'image/png';
+                if (!/^image\/(jpeg|png|gif|webp|bmp)$/.test(fileType) || file.size > 10485760) {
                     rowStatus.textContent = 'Use a JPEG, PNG or GIF under 10 MB.';
-                    input.value = '';
                     return;
                 }
-                input.value = '';
                 rowStatus.textContent = 'Reading image…';
                 openCoverCropper(row, file, function (message) {
                     rowStatus.textContent = message;
-                }, function (blob, done) {
-                    var formData = new FormData();
-                    formData.append('avatar', blob, 'cover.jpg');
-                    rowStatus.textContent = 'Uploading…';
-                    request('POST', rootUrl('admin_tools.php?action=track_cover&track=' + encodeURIComponent(track)), formData, {
-                        Authorization: 'Bearer ' + getToken()
-                    }, function (code, responseText) {
-                        var data = null;
-                        try { data = JSON.parse(responseText); } catch (error) { data = null; }
-                        if (code < 200 || code >= 300 || !data || !data.ok) {
-                            rowStatus.textContent = 'The cover could not be saved' + (data && data.error ? ' (' + data.error + ')' : '') + '.';
-                            done(false);
-                            return;
-                        }
-                        done(true);
-                        resetLocalCovers();
-                        search();
+                }, saveCroppedCover);
+            }
+            row.querySelector('.admin-cover-file').addEventListener('change', function () {
+                var input = this;
+                var file = input.files && input.files.length ? input.files[0] : null;
+                input.value = '';
+                openCropperFor(file);
+            });
+            var pasteBtn = row.querySelector('.admin-cover-paste');
+            if (pasteBtn) {
+                pasteBtn.addEventListener('click', function () {
+                    rowStatus.textContent = 'Reading the clipboard…';
+                    readClipboardImage(function (blob) {
+                        openCropperFor(blob);
+                    }, function (message) {
+                        rowStatus.textContent = message;
                     });
                 });
-            });
+            }
             row.querySelector('.admin-cover-delete').addEventListener('click', function () {
                 if (!window.confirm('Remove the uploaded cover? The site will use the internet search again.')) {
                     return;
@@ -7231,7 +7799,7 @@
         if (old) {
             old.parentNode.removeChild(old);
         }
-        if (!/^image\/(jpeg|png|gif)$/.test(file.type) || file.size > 10485760) {
+        if (!/^image\/(jpeg|png|gif|webp|bmp)$/.test(file.type || 'image/png') || file.size > 10485760) {
             report('Use a JPEG, PNG or GIF under 10 MB.');
             return;
         }
@@ -7349,41 +7917,741 @@
     }
 
     function renderShowLogo(author, className) {
-        var name = String(author || '');
-        return '<img class="' + className + '" src="' + escapeHtml(legacyUrl('img/shows/' + encodeURIComponent(name) + '.jpg')) +
+        return '<img class="' + className + '" src="' + escapeHtml(showLogoUrl(author)) +
             '" alt="" loading="lazy" onerror="this.onerror=null;this.src=\'' + rootUrl('img/shows/noshow2.jpg') + '\'">';
     }
 
-    function uploadAdminShowLogo(row, input) {
+    // Reads an image from the clipboard. Uses the async Clipboard API when available and
+    // falls back to the next Ctrl+V paste event when the browser blocks/does not support it.
+    function readClipboardImage(onImage, onError) {
+        var pasteTimer = null;
+        function cleanup() {
+            document.removeEventListener('paste', handlePasteEvent, true);
+            if (pasteTimer) {
+                window.clearTimeout(pasteTimer);
+                pasteTimer = null;
+            }
+        }
+        function handlePasteEvent(event) {
+            var clipboard = event.clipboardData;
+            var items = clipboard && clipboard.items ? clipboard.items : [];
+            for (var i = 0; i < items.length; i++) {
+                if (items[i].kind === 'file' && items[i].type && items[i].type.indexOf('image/') === 0) {
+                    var pasted = items[i].getAsFile();
+                    if (pasted) {
+                        event.preventDefault();
+                        cleanup();
+                        onImage(pasted);
+                        return;
+                    }
+                }
+            }
+            var files = clipboard && clipboard.files ? clipboard.files : [];
+            for (var f = 0; f < files.length; f++) {
+                if (files[f].type && files[f].type.indexOf('image/') === 0) {
+                    event.preventDefault();
+                    cleanup();
+                    onImage(files[f]);
+                    return;
+                }
+            }
+            cleanup();
+            if (onError) {
+                onError('No image found on the clipboard. Copy an image first, then press Ctrl+V.');
+            }
+        }
+        function waitForPaste(message) {
+            document.addEventListener('paste', handlePasteEvent, true);
+            if (pasteTimer) {
+                window.clearTimeout(pasteTimer);
+            }
+            pasteTimer = window.setTimeout(cleanup, 30000);
+            if (onError) {
+                onError(message || 'Press Ctrl+V to paste the copied image.');
+            }
+        }
+        if (!navigator.clipboard || !navigator.clipboard.read) {
+            waitForPaste('Your browser does not support clipboard access. Copy an image and press Ctrl+V.');
+            return;
+        }
+        navigator.clipboard.read().then(function (items) {
+            for (var i = 0; i < items.length; i++) {
+                var types = items[i].types || [];
+                for (var t = 0; t < types.length; t++) {
+                    if (types[t] === 'image/png' || types[t] === 'image/jpeg' || types[t] === 'image/gif') {
+                        (function (item, type) {
+                            item.getType(type).then(function (blob) {
+                                onImage(blob);
+                            }).catch(function () {
+                                if (onError) {
+                                    onError('Could not read the image from the clipboard.');
+                                }
+                            });
+                        })(items[i], types[t]);
+                        return;
+                    }
+                }
+            }
+            if (onError) {
+                onError('No image found in the clipboard. Copy an image and try again.');
+            }
+        }).catch(function () {
+            waitForPaste('Clipboard permission was blocked. Press Ctrl+V to paste the copied image.');
+        });
+    }
+
+    function loadShowLogoImageFromBlob(blob, status, onReady) {
+        var reader = new FileReader();
+        reader.onerror = function () {
+            status.textContent = 'The image could not be read.';
+        };
+        reader.onload = function () {
+            var image = new Image();
+            image.onerror = function () {
+                status.textContent = 'The image could not be opened.';
+            };
+            image.onload = function () {
+                if (image.width * image.height > 40000000 || image.width > 10000 || image.height > 10000) {
+                    status.textContent = 'This image resolution is too large to process.';
+                    return;
+                }
+                status.textContent = '';
+                onReady(image);
+            };
+            image.src = reader.result;
+        };
+        reader.readAsDataURL(blob);
+    }
+
+    // Entry point for the "Change logo" file picker: opens the editor first, uploads after saving.
+    // endpoint: '' (main admin) or 'resident' (Resident DJ panel).
+    function uploadAdminShowLogo(row, input, endpoint) {
         var file = input.files && input.files.length ? input.files[0] : null;
         var status = row ? row.querySelector('.admin-logo-status') : null;
         if (!file || !status) {
             return;
         }
+        input.value = '';
         if (!/^image\/(jpeg|png|gif)$/.test(file.type) || file.size > 10485760) {
             status.textContent = 'Use a JPEG, PNG or GIF under 10 MB.';
             return;
         }
-        var author = row.getAttribute('data-author');
+        var author = row.getAttribute('data-author') || '';
+        status.textContent = 'Reading image…';
+        loadShowLogoImageFromBlob(file, status, function (image) {
+            openShowLogoEditor(author, image, status, endpoint);
+        });
+    }
+
+    function pasteAdminShowLogo(row, endpoint) {
+        var status = row ? row.querySelector('.admin-logo-status') : null;
+        if (!status) {
+            return;
+        }
+        var author = row.getAttribute('data-author') || '';
+        status.textContent = 'Reading the clipboard…';
+        readClipboardImage(function (blob) {
+            status.textContent = 'Reading image…';
+            loadShowLogoImageFromBlob(blob, status, function (image) {
+                openShowLogoEditor(author, image, status, endpoint);
+            });
+        }, function (message) {
+            status.textContent = message;
+        });
+    }
+
+    // Modal editor for square images (show logos, track covers): rotate, zoom (size), drag, crop.
+    // options: { title, hint, saveLabel, upload(blob, status, done) } - optional overrides.
+    function openShowLogoEditor(author, image, status, endpoint, options) {
+        options = options || {};
+        var editorTitle = options.title || 'Edit show logo';
+        var editorHint = options.hint || 'The logo is saved as a square 512×512 JPEG used on the site.';
+        var saveLabel = options.saveLabel || 'Save logo';
+        var size = 600;
+        var overlay = document.createElement('div');
+        overlay.className = 'image-editor-overlay';
+        var modal = document.createElement('div');
+        modal.className = 'image-editor-modal';
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.setAttribute('aria-label', editorTitle);
+        modal.innerHTML =
+            '<div class="image-editor-header">' +
+            '<h2>' + escapeHtml(editorTitle) + '</h2>' +
+            '<button type="button" class="image-editor-close" aria-label="Close">✕</button>' +
+            '</div>' +
+            '<div class="image-editor-container">' +
+            '<div class="image-editor-preview"><canvas id="image-editor-canvas" width="' + size + '" height="' + size + '"></canvas><div class="image-editor-hint">Drag to move · wheel to zoom · Ctrl+V to paste</div></div>' +
+            '<div class="image-editor-controls">' +
+            '<div class="editor-control-group">' +
+            '<label>Rotation:</label>' +
+            '<div class="rotation-buttons">' +
+            '<button type="button" class="editor-btn" data-rotation="-90">↺ -90°</button>' +
+            '<button type="button" class="editor-btn" data-rotation="90">↻ +90°</button>' +
+            '</div>' +
+            '</div>' +
+            '<div class="editor-control-group">' +
+            '<label for="editor-scale">Size:</label>' +
+            '<input type="range" id="editor-scale" min="1" max="4" step="0.01" value="1">' +
+            '<span class="scale-value">100%</span>' +
+            '</div>' +
+            '<div class="editor-control-group">' +
+            '<label>Position:</label>' +
+            '<div class="position-buttons">' +
+            '<button type="button" class="editor-btn" data-action="center">↺ Center image</button>' +
+            '</div>' +
+            '</div>' +
+            '<p class="admin-cover-hint">' + escapeHtml(editorHint) + '</p>' +
+            '</div>' +
+            '</div>' +
+            '<div class="image-editor-actions">' +
+            '<button type="button" class="editor-cancel-btn">Cancel</button>' +
+            '<button type="button" class="editor-submit-btn">' + escapeHtml(saveLabel) + '</button>' +
+            '</div>';
+        overlay.appendChild(modal);
+        document.body.appendChild(overlay);
+
+        var canvas = modal.querySelector('#image-editor-canvas');
+        var preview = modal.querySelector('.image-editor-preview');
+        var context = canvas.getContext('2d');
+        var zoomInput = modal.querySelector('#editor-scale');
+        var zoomLabel = modal.querySelector('.scale-value');
+        var saveButton = modal.querySelector('.editor-submit-btn');
+        var state = { rotation: 0, zoom: 1, offsetX: 0, offsetY: 0 };
+        var pointer = null;
+        var currentImage = image;
+
+        function isSwapped() {
+            return Math.abs(state.rotation % 180) === 90;
+        }
+
+        function draw() {
+            var swapped = isSwapped();
+            var naturalWidth = swapped ? currentImage.height : currentImage.width;
+            var naturalHeight = swapped ? currentImage.width : currentImage.height;
+            var baseScale = Math.max(size / naturalWidth, size / naturalHeight);
+            var scale = baseScale * state.zoom;
+            var width = currentImage.width * scale;
+            var height = currentImage.height * scale;
+            var boxWidth = swapped ? height : width;
+            var boxHeight = swapped ? width : height;
+            var limitX = Math.max(0, (boxWidth - size) / 2);
+            var limitY = Math.max(0, (boxHeight - size) / 2);
+            state.offsetX = Math.min(limitX, Math.max(-limitX, state.offsetX));
+            state.offsetY = Math.min(limitY, Math.max(-limitY, state.offsetY));
+            context.fillStyle = '#ffffff';
+            context.fillRect(0, 0, size, size);
+            context.save();
+            context.translate(size / 2 + state.offsetX, size / 2 + state.offsetY);
+            context.rotate(state.rotation * Math.PI / 180);
+            context.imageSmoothingEnabled = true;
+            context.imageSmoothingQuality = 'high';
+            context.drawImage(currentImage, -width / 2, -height / 2, width, height);
+            context.restore();
+        }
+
+        // Ctrl+V inside the editor replaces the image being cropped.
+        function replaceEditorImage(nextImage) {
+            if (!nextImage) {
+                return;
+            }
+            currentImage = nextImage;
+            state.rotation = 0;
+            state.zoom = 1;
+            state.offsetX = 0;
+            state.offsetY = 0;
+            zoomInput.value = '1';
+            zoomLabel.textContent = '100%';
+            draw();
+        }
+
+        function onEditorPaste(event) {
+            var clipboard = event.clipboardData;
+            if (!clipboard) {
+                return;
+            }
+            var pasted = null;
+            var items = clipboard.items || [];
+            for (var i = 0; i < items.length; i++) {
+                if (items[i].kind === 'file' && items[i].type && items[i].type.indexOf('image/') === 0) {
+                    pasted = items[i].getAsFile();
+                    if (pasted) {
+                        break;
+                    }
+                }
+            }
+            if (!pasted) {
+                var files = clipboard.files || [];
+                for (var f = 0; f < files.length; f++) {
+                    if (files[f].type && files[f].type.indexOf('image/') === 0) {
+                        pasted = files[f];
+                        break;
+                    }
+                }
+            }
+            if (!pasted) {
+                return;
+            }
+            event.preventDefault();
+            var reader = new FileReader();
+            reader.onload = function () {
+                var next = new Image();
+                next.onload = function () {
+                    if (next.width * next.height > 40000000 || next.width > 10000 || next.height > 10000) {
+                        if (status) {
+                            status.textContent = 'This image resolution is too large to process.';
+                        }
+                        return;
+                    }
+                    if (status) {
+                        status.textContent = '';
+                    }
+                    replaceEditorImage(next);
+                };
+                next.onerror = function () {
+                    if (status) {
+                        status.textContent = 'The pasted image could not be opened.';
+                    }
+                };
+                next.src = reader.result;
+            };
+            reader.readAsDataURL(pasted);
+        }
+
+        function setZoom(value) {
+            var next = Math.min(4, Math.max(1, parseFloat(value) || 1));
+            state.zoom = next;
+            zoomInput.value = String(next);
+            zoomLabel.textContent = Math.round(next * 100) + '%';
+            draw();
+        }
+
+        function closeEditor() {
+            if (overlay.parentNode) {
+                overlay.parentNode.removeChild(overlay);
+            }
+            document.removeEventListener('keydown', onKeyDown);
+            document.removeEventListener('paste', onEditorPaste);
+        }
+
+        function onKeyDown(event) {
+            if (event.key === 'Escape') {
+                closeEditor();
+            }
+        }
+
+        zoomInput.addEventListener('input', function () {
+            setZoom(this.value);
+        });
+        canvas.addEventListener('wheel', function (event) {
+            event.preventDefault();
+            setZoom(state.zoom + (event.deltaY < 0 ? 0.1 : -0.1));
+        }, { passive: false });
+        canvas.addEventListener('pointerdown', function (event) {
+            pointer = { x: event.clientX, y: event.clientY };
+            if (canvas.setPointerCapture) {
+                try { canvas.setPointerCapture(event.pointerId); } catch (error) { }
+            }
+            preview.classList.add('is-dragging');
+        });
+        canvas.addEventListener('pointermove', function (event) {
+            if (!pointer) {
+                return;
+            }
+            var rect = canvas.getBoundingClientRect();
+            var ratio = rect.width ? size / rect.width : 1;
+            state.offsetX += (event.clientX - pointer.x) * ratio;
+            state.offsetY += (event.clientY - pointer.y) * ratio;
+            pointer = { x: event.clientX, y: event.clientY };
+            draw();
+        });
+        function endPointer() {
+            pointer = null;
+            preview.classList.remove('is-dragging');
+        }
+        canvas.addEventListener('pointerup', endPointer);
+        canvas.addEventListener('pointercancel', endPointer);
+
+        var rotationButtons = modal.querySelectorAll('[data-rotation]');
+        for (var r = 0; r < rotationButtons.length; r++) {
+            rotationButtons[r].addEventListener('click', function () {
+                state.rotation = (state.rotation + parseInt(this.getAttribute('data-rotation'), 10) + 360) % 360;
+                state.offsetX = 0;
+                state.offsetY = 0;
+                draw();
+            });
+        }
+        modal.querySelector('[data-action="center"]').addEventListener('click', function () {
+            state.offsetX = 0;
+            state.offsetY = 0;
+            draw();
+        });
+        modal.querySelector('.image-editor-close').addEventListener('click', closeEditor);
+        modal.querySelector('.editor-cancel-btn').addEventListener('click', closeEditor);
+        overlay.addEventListener('click', function (event) {
+            if (event.target === overlay) {
+                closeEditor();
+            }
+        });
+        document.addEventListener('keydown', onKeyDown);
+        document.addEventListener('paste', onEditorPaste);
+
+        saveButton.addEventListener('click', function () {
+            saveButton.disabled = true;
+            saveButton.textContent = 'Uploading…';
+            if (status) {
+                status.textContent = 'Uploading…';
+            }
+            canvas.toBlob(function (blob) {
+                if (!blob) {
+                    saveButton.disabled = false;
+                    saveButton.textContent = saveLabel;
+                    if (status) {
+                        status.textContent = 'The image could not be prepared.';
+                    }
+                    return;
+                }
+                var uploader = typeof options.upload === 'function'
+                    ? options.upload
+                    : function (uploadBlob, uploadStatus, done) {
+                        uploadShowLogoBlob(author, uploadBlob, uploadStatus, done, endpoint);
+                    };
+                uploader(blob, status, function (saved) {
+                    if (!saved) {
+                        saveButton.disabled = false;
+                        saveButton.textContent = saveLabel;
+                        return;
+                    }
+                    closeEditor();
+                });
+            }, 'image/jpeg', 0.92);
+        });
+
+        draw();
+    }
+
+    function uploadShowLogoBlob(author, blob, status, done, endpoint) {
         var formData = new FormData();
-        formData.append('avatar', file, 'logo');
-        status.textContent = 'Uploading…';
-        request('POST', rootUrl('admin_tools.php?action=show_logo&author=' + encodeURIComponent(author)), formData, {
+        formData.append('avatar', blob, 'logo.jpg');
+        var uploadUrl = endpoint === 'resident'
+            ? rootUrl('resident_tools.php?action=show_logo&author=' + encodeURIComponent(author))
+            : rootUrl('admin_tools.php?action=show_logo&author=' + encodeURIComponent(author));
+        request('POST', uploadUrl, formData, {
             Authorization: 'Bearer ' + getToken()
         }, function (code, responseText) {
             var data = null;
             try { data = JSON.parse(responseText); } catch (error) { data = null; }
-            input.value = '';
             if (code < 200 || code >= 300 || !data || !data.ok) {
-                status.textContent = 'The logo could not be saved.';
+                if (status) {
+                    status.textContent = 'The logo could not be saved' + (data && data.error ? ' (' + data.error + ')' : '') + '.';
+                }
+                done(false);
                 return;
             }
-            status.textContent = 'Logo saved.';
-            var url = legacyUrl('img/shows/' + encodeURIComponent(author) + '.jpg?v=' + new Date().getTime());
-            var images = row.querySelectorAll('.admin-show-logo, .admin-show-logo-large');
-            for (var i = 0; i < images.length; i++) {
-                images[i].src = url;
+            var version = data.version ? String(data.version) : String(new Date().getTime());
+            if (window.LRadioConfig) {
+                window.LRadioConfig.showLogoVersion = version;
             }
+            var base = data.url ? legacyUrl(data.url) : legacyUrl('img/shows/' + encodeURIComponent(author) + '.jpg');
+            refreshShowLogoImages(author, base + '?v=' + encodeURIComponent(version));
+            if (status) {
+                status.textContent = 'Logo saved.';
+            }
+            showToast('Show logo saved.');
+            done(true);
+        });
+    }
+
+    // The same author may be scheduled on several days: update every logo preview in the admin.
+    function refreshShowLogoImages(author, url) {
+        var rows = document.querySelectorAll('.admin-show-row');
+        for (var i = 0; i < rows.length; i++) {
+            if (rows[i].getAttribute('data-author') !== author) {
+                continue;
+            }
+            var images = rows[i].querySelectorAll('.admin-show-logo, .admin-show-logo-large');
+            for (var j = 0; j < images.length; j++) {
+                images[j].src = url;
+            }
+        }
+    }
+
+    // ---- Resident DJ panel (access level 2) ----
+    function residentRequest(method, section, payload, callback) {
+        var url = rootUrl('resident_tools.php');
+        if (section) {
+            url += '?section=' + encodeURIComponent(section);
+        }
+        requestJson(method, url, payload ? JSON.stringify(payload) : null, getToken(), callback);
+    }
+
+    function getResidentErrorMessage(data, status) {
+        var code = data && data.error ? data.error : '';
+        if (code === 'authentication_required' || code === 'invalid_token' || code === 'token_expired') {
+            return 'Your session has expired. Sign in again to continue.';
+        }
+        if (code === 'resident_required') {
+            return 'This section is available for Resident DJ accounts only.';
+        }
+        if (code === 'show_not_bound') {
+            return 'This mixshow is no longer linked to your account. Reload the page.';
+        }
+        if (code === 'invalid_description') {
+            return 'The description is too long (5000 characters maximum) or contains an unsupported character (|).';
+        }
+        if (code === 'show_not_found') {
+            return 'This mixshow was not found in the Air Schedule.';
+        }
+        if (code === 'storage_unavailable' || code === 'image_storage_unavailable' || code === 'image_save_failed') {
+            return 'The server storage is unavailable. Please try again a bit later.';
+        }
+        if (code === 'invalid_image' || code === 'upload_failed') {
+            return 'The image could not be uploaded. Use a JPEG, PNG or GIF under 10 MB.';
+        }
+        if (code === 'unsupported_image_format') {
+            return 'Use a JPEG, PNG or GIF image.';
+        }
+        if (status === 0) {
+            return 'The server could not be reached. Check your connection and try again.';
+        }
+        return 'The Resident DJ data could not be loaded. Please try again.';
+    }
+
+    function applyResidentNotifyBadges() {
+        if (getUserLevel() !== 2) {
+            return;
+        }
+        var count = residentNotify.count;
+        var link = document.getElementById('account-navigation-link');
+        setBadge(link, count);
+        setBadge(document.querySelector('[data-admin-section="resident"]'), count);
+        if (link) {
+            var base = 'User menu: ' + getUserName();
+            link.setAttribute('aria-label', count ? base + ', ' + count + ' new comment' + (count === 1 ? '' : 's') : base);
+            if (count) {
+                link.setAttribute('title', count + ' new comment' + (count === 1 ? '' : 's') + ' on your mixshows');
+            } else {
+                link.removeAttribute('title');
+            }
+        }
+    }
+
+    function refreshResidentNotifications() {
+        if (getUserLevel() !== 2 || !getToken()) {
+            return;
+        }
+        requestJson('GET', rootUrl('resident_tools.php?section=notify'), null, getToken(), function (status, data) {
+            if (status !== 200 || !data || !data.ok) {
+                return;
+            }
+            var count = parseInt(data.new_comments, 10) || 0;
+            var keys = {};
+            var items = data.items || [];
+            for (var i = 0; i < items.length; i++) {
+                keys[items[i].key] = true;
+            }
+            var previous = residentNotify.count;
+            residentNotify.count = count;
+            residentNotify.keys = keys;
+            applyResidentNotifyBadges();
+            if (count > previous && count > 0) {
+                showToast(count === 1 ? 'You have 1 new comment on your mixshow.' : 'You have ' + count + ' new comments on your mixshows.');
+            }
+        });
+    }
+
+    function startResidentNotifications() {
+        if (residentNotify.timer) {
+            return;
+        }
+        residentNotify.timer = window.setInterval(refreshResidentNotifications, 60000);
+    }
+
+    function markResidentCommentsSeen() {
+        if (getUserLevel() !== 2 || !getToken() || !residentNotify.count) {
+            return;
+        }
+        residentNotify.count = 0;
+        applyResidentNotifyBadges();
+        residentRequest('POST', '', { action: 'mark_seen' }, function () { });
+    }
+
+    function loadResidentPanel(panel, requestId) {
+        residentRequest('GET', 'shows', null, function (status, data) {
+            if (!isAdminSectionCurrent(panel, requestId)) {
+                return;
+            }
+            if (status < 200 || status >= 300 || !data || !data.ok) {
+                renderResidentPanelMessage(panel, getResidentErrorMessage(data, status), true);
+                return;
+            }
+            if (typeof data.new_comments === 'number') {
+                residentNotify.count = data.new_comments;
+                applyResidentNotifyBadges();
+            }
+            renderResidentPanel(panel, data);
+        });
+    }
+
+    function renderResidentPanelMessage(panel, message, isError) {
+        panel.innerHTML = '<div class="section-heading"><div><p class="eyebrow">RESIDENT DJ</p><h2>My Mixshows</h2></div></div>' +
+            '<div class="notice' + (isError ? ' notice-error' : '') + '">' + escapeHtml(message) + '</div>';
+    }
+
+    function renderResidentPanel(panel, data) {
+        var shows = data.shows || [];
+        var html = '<div class="section-heading"><div><p class="eyebrow">RESIDENT DJ</p><h2>My Mixshows</h2></div>' +
+            '<div class="section-actions"><button class="primary-button" type="button" data-action="admin-open" data-admin-section="mix_upload">Upload / manage mixes</button></div></div>' +
+            '<p class="admin-cover-hint">Edit the description and logo of your mixshows, moderate comments on your episodes and upload new mixes.</p>';
+        if (!shows.length) {
+            html += '<div class="empty-state"><p>No mixshow is linked to your account yet. Ask the main admin to link your mixshow in the Users section.</p></div>';
+            panel.innerHTML = html;
+            return;
+        }
+        html += '<div class="admin-record-list">';
+        for (var i = 0; i < shows.length; i++) {
+            var show = shows[i];
+            var episodeCount = parseInt(show.episodes, 10) || 0;
+            var commentCount = parseInt(show.comments, 10) || 0;
+            var newCount = parseInt(show.new_comments, 10) || 0;
+            html += '<section class="admin-record resident-show-card admin-show-row" data-author="' + escapeHtml(show.author) + '" data-show-title="' + escapeHtml(show.title) + '">' +
+                '<div class="resident-show-head"><h3>' + escapeHtml(show.title) + '</h3>' +
+                '<small>' + escapeHtml(show.author) + ' · ' + episodeCount + ' episode' + (episodeCount === 1 ? '' : 's') +
+                ' · ' + commentCount + ' comment' + (commentCount === 1 ? '' : 's') +
+                (newCount ? ' <span class="resident-new-badge">' + newCount + ' new</span>' : '') + '</small></div>' +
+                '<div class="admin-show-photo">' + renderShowLogo(show.author, 'admin-show-logo-large') +
+                '<label class="secondary-button admin-avatar-label">Change logo<input class="admin-logo-file" type="file" accept="image/jpeg,image/png,image/gif" hidden></label>' +
+                '<button class="secondary-button admin-logo-paste" type="button" title="Paste a copied image from the clipboard">Paste from clipboard</button>' +
+                '<small class="admin-logo-status" role="status"></small></div>' +
+                '<form class="admin-record resident-description-form" data-resident-description="1">' +
+                '<input type="hidden" name="author" value="' + escapeHtml(show.author) + '">' +
+                '<input type="hidden" name="title" value="' + escapeHtml(show.title) + '">' +
+                '<label class="admin-description-field">Mixshow description<textarea name="description" rows="8" maxlength="5000">' + escapeHtml(show.description || '') + '</textarea></label>' +
+                '<button class="primary-button" type="submit">Save description</button>' +
+                '<p class="form-status" role="status"></p></form></section>';
+        }
+        html += '</div>' +
+            '<section class="resident-comments-section">' +
+            '<div class="section-heading"><div><p class="eyebrow">COMMENTS</p><h2>Comments on my mixes</h2></div></div>' +
+            '<p class="form-status resident-comments-status" role="status">Loading comments…</p>' +
+            '<div class="admin-record-list resident-comments-list"></div></section>';
+        panel.innerHTML = html;
+        var logoInputs = panel.querySelectorAll('.admin-logo-file');
+        for (var l = 0; l < logoInputs.length; l++) {
+            logoInputs[l].addEventListener('change', function () {
+                uploadAdminShowLogo(this.closest('.admin-show-row'), this, 'resident');
+            });
+        }
+        var pasteButtons = panel.querySelectorAll('.admin-logo-paste');
+        for (var p = 0; p < pasteButtons.length; p++) {
+            pasteButtons[p].addEventListener('click', function () {
+                pasteAdminShowLogo(this.closest('.admin-show-row'), 'resident');
+            });
+        }
+        loadResidentComments(panel);
+    }
+
+    function loadResidentComments(panel) {
+        var status = panel.querySelector('.resident-comments-status');
+        var list = panel.querySelector('.resident-comments-list');
+        if (!list) {
+            return;
+        }
+        adminCommentsRequest('GET', null, function (code, data) {
+            if (!panel.isConnected || panel.hidden) {
+                return;
+            }
+            if (code < 200 || code >= 300 || !data || !data.ok) {
+                if (status) {
+                    status.textContent = getResidentErrorMessage(data, code);
+                }
+                return;
+            }
+            var tracks = data.tracks || [];
+            renderResidentComments(list, tracks);
+            var total = 0;
+            for (var t = 0; t < tracks.length; t++) {
+                total += (tracks[t].comments || []).length;
+            }
+            if (status) {
+                status.textContent = total ? total + ' comment' + (total === 1 ? '' : 's') + ' on your mixes.' : 'There are no comments on your mixes yet.';
+            }
+            markResidentCommentsSeen();
+        });
+    }
+
+    function renderResidentComments(list, tracks) {
+        var html = '';
+        for (var i = 0; i < tracks.length; i++) {
+            var track = tracks[i];
+            html += '<h3 class="admin-comments-track">' + escapeHtml(track.track) + '</h3>';
+            for (var j = track.comments.length - 1; j >= 0; j--) {
+                var item = track.comments[j];
+                var when = new Date(item.time * 1000).toLocaleString();
+                var isNew = !!residentNotify.keys[track.hash + ':' + item.id];
+                html += '<form class="admin-chat-row" data-comment-admin="1" data-hash="' + escapeHtml(track.hash) + '" data-id="' + escapeHtml(item.id) + '">' +
+                    renderChatAvatar(item.user).replace('class="chat-avatar"', 'class="admin-user-avatar"') +
+                    '<div class="admin-chat-body"><div class="admin-chat-meta"><strong>' + escapeHtml(item.user) + '</strong>' +
+                    (isNew ? '<span class="resident-new-badge">NEW</span>' : '') +
+                    '<time>' + escapeHtml(when) + '</time></div>' +
+                    '<p class="admin-chat-text">' + formatChatMessage(item.text) + '</p>' +
+                    '<textarea class="admin-chat-edit" name="text" rows="2" maxlength="300" required>' + escapeHtml(item.text) + '</textarea>' +
+                    '<p class="form-status" role="status"></p></div>' +
+                    '<div class="admin-chat-actions">' +
+                    '<button class="admin-chat-icon admin-chat-view-only" type="button" data-action="admin-edit-chat" title="Edit comment" aria-label="Edit comment">&#9998;</button>' +
+                    '<button class="primary-button admin-chat-edit-only" type="submit">Save</button>' +
+                    '<button class="secondary-button admin-chat-edit-only" type="button" data-action="admin-cancel-chat">Cancel</button>' +
+                    '<button class="admin-chat-icon is-danger" type="button" data-action="admin-delete-comment" title="Delete comment" aria-label="Delete comment">&#10005;</button>' +
+                    '</div></form>';
+            }
+        }
+        list.innerHTML = html;
+        var avatars = list.querySelectorAll('.admin-user-avatar');
+        for (var a = 0; a < avatars.length; a++) {
+            avatars[a].onerror = handleChatAvatarError;
+        }
+        bindChatSmileyImageFallbacks(list);
+    }
+
+    function submitResidentDescription(form) {
+        var status = form.querySelector('.form-status');
+        var button = form.querySelector('button[type="submit"]');
+        var area = form.querySelector('textarea[name="description"]');
+        var authorInput = form.querySelector('input[name="author"]');
+        var titleInput = form.querySelector('input[name="title"]');
+        if (!area || !authorInput || !titleInput) {
+            return;
+        }
+        if (button) {
+            button.disabled = true;
+        }
+        if (status) {
+            status.className = 'form-status';
+            status.textContent = 'Saving…';
+        }
+        residentRequest('POST', '', {
+            action: 'update_description',
+            author: authorInput.value,
+            title: titleInput.value,
+            description: area.value
+        }, function (code, data) {
+            if (button) {
+                button.disabled = false;
+            }
+            if (code < 200 || code >= 300 || !data || !data.ok) {
+                if (status) {
+                    status.className = 'form-status is-error';
+                    status.textContent = getResidentErrorMessage(data, code);
+                }
+                return;
+            }
+            if (status) {
+                status.className = 'form-status is-success';
+                status.textContent = 'Description saved.';
+            }
+            scheduleCache = null;
+            delete feedCache[legacyUrl('data/air_base.txt')];
+            showToast('Mixshow description saved.');
         });
     }
 
@@ -7395,7 +8663,7 @@
             html += '<input type="hidden" name="index" value="' + show.index + '">';
         }
         html += '<div class="admin-schedule-main">' + (isNew ? '<div class="admin-record-heading"><strong>Add scheduled show</strong><small>Add the logo after saving</small></div>' :
-            '<div class="admin-show-photo">' + renderShowLogo(show.author, 'admin-show-logo-large') + '<label class="secondary-button admin-avatar-label">Change logo<input class="admin-logo-file" type="file" accept="image/jpeg,image/png,image/gif" hidden></label><small class="admin-logo-status" role="status"></small></div>') +
+            '<div class="admin-show-photo">' + renderShowLogo(show.author, 'admin-show-logo-large') + '<label class="secondary-button admin-avatar-label">Change logo<input class="admin-logo-file" type="file" accept="image/jpeg,image/png,image/gif" hidden></label>' + '<button class="secondary-button admin-logo-paste" type="button" title="Paste a copied image from the clipboard">Paste from clipboard</button><small class="admin-logo-status" role="status"></small></div>') +
             '<div class="admin-schedule-fields"><label>Day<select name="day">';
         for (var dayIndex = 0; dayIndex < days.length; dayIndex++) {
             html += '<option value="' + (dayIndex + 1) + '"' + ((show ? show.day : presetDay) === dayIndex + 1 ? ' selected' : '') + '>' + days[dayIndex] + '</option>';
@@ -7413,6 +8681,710 @@
             html += '<button class="admin-danger-button" type="button" data-action="admin-delete-schedule" data-index="' + show.index + '">Delete show</button>';
         }
         return html + '<p class="form-status" role="status"></p></form>';
+    }
+
+    // ---- Mixshow upload page (Resident DJ and admin) ----
+    var mixUploadState = { token: '', info: null, selectedShow: '' };
+
+    function getMixUploadErrorMessage(data, status) {
+        var code = data && data.error ? data.error : '';
+        if (code === 'no_bound_show') {
+            return 'No mixshow is linked to your account yet. Ask the main admin to link a mixshow in the Users section.';
+        }
+        if (code === 'file_too_large') {
+            var limitMb = data && data.limit ? Math.round(data.limit / 1048576) : 0;
+            return 'The file is too large for the server' + (limitMb ? ' (' + limitMb + ' MB max per request)' : '') + '. Try a smaller MP3 file.';
+        }
+        if (code === 'not_mp3') {
+            return 'This is not an MP3 file. Only MP3 files with a bitrate of at least 128 kbps are accepted.';
+        }
+        if (code === 'bitrate_too_low') {
+            return 'The MP3 bitrate is ' + (data && data.bitrate ? data.bitrate : '?') + ' kbps. At least 128 kbps is required.';
+        }
+        if (code === 'empty_file' || code === 'upload_failed') {
+            return 'The file could not be uploaded. Please choose the file again.';
+        }
+        if (code === 'invalid_number') {
+            return 'The episode number must contain digits only (up to 6 digits).';
+        }
+        if (code === 'invalid_time') {
+            return 'Choose the date and time when the mix becomes available.';
+        }
+        if (code === 'episode_exists') {
+            return 'A mix with this file name already exists. Change the number or the extra title.';
+        }
+        if (code === 'upload_not_found') {
+            return 'The uploaded file has expired. Choose the MP3 file again.';
+        }
+        if (code === 'upload_forbidden') {
+            return 'This upload belongs to another account. Choose the MP3 file again.';
+        }
+        if (code === 'show_unknown') {
+            return 'The mixshow of this episode could not be recognised, so it cannot be renamed.';
+        }
+        if (code === 'mix_forbidden') {
+            return 'This mix belongs to another mixshow.';
+        }
+        return getResidentErrorMessage(data, status);
+    }
+
+    function loadMixUploadPanel(panel, requestId) {
+        residentRequest('GET', 'upload', null, function (status, data) {
+            if (!isAdminSectionCurrent(panel, requestId)) {
+                return;
+            }
+            if (status < 200 || status >= 300 || !data || !data.ok) {
+                renderMixUploadPanelMessage(panel, getMixUploadErrorMessage(data, status), true);
+                return;
+            }
+            renderMixUploadPanel(panel, data);
+        });
+    }
+
+    function renderMixUploadPanelMessage(panel, message, isError) {
+        var eyebrow = getUserLevel() === 1 ? 'ADMINISTRATION' : 'RESIDENT DJ';
+        panel.innerHTML = '<div class="section-heading"><div><p class="eyebrow">' + eyebrow + '</p><h2>Upload Mixshow</h2></div></div>' +
+            '<div class="notice' + (isError ? ' notice-error' : '') + '">' + escapeHtml(message) + '</div>';
+    }
+
+    function mixUploadSelectedShow(panel) {
+        var data = mixUploadState.data || {};
+        var shows = data.shows || [];
+        var select = panel.querySelector('.mix-upload-show-select');
+        var index = 0;
+        if (select) {
+            index = parseInt(select.value, 10) || 0;
+        }
+        return shows[index] || null;
+    }
+
+    function mixUploadFileName(panel) {
+        var show = mixUploadSelectedShow(panel);
+        if (!show) {
+            return '';
+        }
+        var numberInput = panel.querySelector('.mix-upload-number');
+        var extraInput = panel.querySelector('.mix-upload-extra');
+        var number = numberInput ? numberInput.value.replace(/[^0-9]/g, '').slice(0, 6) : '';
+        var extra = extraInput ? extraInput.value.replace(/\s+/g, ' ').trim() : '';
+        var base = show.author + ' - ' + show.title;
+        if (number) {
+            base += ' ' + number;
+        }
+        if (extra) {
+            base += ' ' + extra;
+        }
+        return base + '.mp3';
+    }
+
+    function mixUploadUpdatePreview(panel) {
+        var preview = panel.querySelector('.mix-upload-name');
+        if (preview) {
+            preview.textContent = mixUploadFileName(panel);
+        }
+    }
+
+    function mixUploadRefreshShowFields(panel) {
+        var show = mixUploadSelectedShow(panel);
+        if (!show) {
+            return;
+        }
+        var authorInput = panel.querySelector('.mix-upload-author');
+        var titleInput = panel.querySelector('.mix-upload-title');
+        var whenInput = panel.querySelector('.mix-upload-when');
+        var hint = panel.querySelector('.mix-upload-schedule-hint');
+        if (authorInput) {
+            authorInput.value = show.author;
+        }
+        if (titleInput) {
+            titleInput.value = show.title;
+        }
+        if (whenInput && show.next_air) {
+            whenInput.value = show.next_air;
+        }
+        if (hint) {
+            hint.textContent = show.next_air
+                ? 'Default time: the nearest broadcast of this show in the Air Schedule — ' +
+                    (show.next_air_label || show.next_air) + '. The mix appears in the podcast list at this time.'
+                : 'No upcoming broadcast found in the Air Schedule. Choose the date and time manually.';
+        }
+        mixUploadUpdatePreview(panel);
+    }
+
+    function mixUploadShowKey(show) {
+        return String((show && show.author) || '').toLowerCase() + '|' + String((show && show.title) || '').toLowerCase();
+    }
+
+    function mixUploadMixesForShow(panel) {
+        var data = mixUploadState.data || {};
+        var mixes = data.mixes || [];
+        var show = mixUploadSelectedShow(panel);
+        if (!show) {
+            return [];
+        }
+        var author = String(show.author || '').toLowerCase();
+        var title = String(show.title || '').toLowerCase();
+        var filtered = [];
+        for (var i = 0; i < mixes.length; i++) {
+            var mix = mixes[i];
+            if (String(mix.show_author || '').toLowerCase() === author &&
+                    String(mix.show_title || '').toLowerCase() === title) {
+                filtered.push(mix);
+            }
+        }
+        return filtered;
+    }
+
+    function mixUploadUpdateMixesForShow(panel) {
+        var show = mixUploadSelectedShow(panel);
+        var label = panel.querySelector('.mix-upload-list-show');
+        if (label) {
+            label.textContent = show ? (show.title + ' — ' + show.author) : '';
+        }
+        mixUploadState.selectedShow = show ? mixUploadShowKey(show) : '';
+        renderMixUploadList(panel, mixUploadMixesForShow(panel));
+    }
+
+    function renderMixUploadPanel(panel, data) {
+        mixUploadState.data = data;
+        mixUploadState.token = '';
+        mixUploadState.info = null;
+        var shows = data.shows || [];
+        var isAdmin = !!data.is_admin;
+        var eyebrow = isAdmin ? 'ADMINISTRATION' : 'RESIDENT DJ';
+        var html = '<div class="section-heading"><div><p class="eyebrow">' + eyebrow + '</p><h2>Upload Mixshow</h2></div></div>';
+        if (!shows.length) {
+            html += '<div class="notice">No mixshow is linked to your account yet. Ask the main admin to link a mixshow in the Users section.</div>';
+            panel.innerHTML = html;
+            return;
+        }
+        html += '<section class="mix-upload-card"><div class="section-heading"><div><p class="eyebrow">STEP 1</p><h3>Choose an MP3 file</h3></div></div>' +
+            '<p class="admin-cover-hint">Only MP3 files with a bitrate of 128 kbps or higher are accepted (up to 500 MB). The file is uploaded to a temporary folder on the site in small parts, so large mixes are fine.</p>';
+        if (shows.length > 1) {
+            html += '<label class="mix-upload-field">Mixshow<select class="mix-upload-show-select">';
+            for (var s = 0; s < shows.length; s++) {
+                html += '<option value="' + s + '">' + escapeHtml(shows[s].title) + ' — ' + escapeHtml(shows[s].author) + '</option>';
+            }
+            html += '</select></label>';
+        } else {
+            html += '<p class="mix-upload-fixed-show"><span>Author:</span> <strong>' + escapeHtml(shows[0].author) +
+                '</strong> · <span>Show:</span> <strong>' + escapeHtml(shows[0].title) + '</strong></p>';
+        }
+        html += '<div class="mix-upload-pick"><label class="secondary-button admin-avatar-label mix-upload-file-label">Choose MP3 file' +
+            '<input type="file" class="mix-upload-file" accept="audio/mpeg,.mp3" hidden></label>' +
+            '<span class="mix-upload-file-name"></span></div>' +
+            '<div class="mix-upload-progress" hidden><div class="mix-upload-progress-bar"></div></div>' +
+            '<p class="form-status mix-upload-status" role="status"></p></section>' +
+            '<section class="mix-upload-details" hidden>' +
+            '<div class="section-heading"><div><p class="eyebrow">STEP 2</p><h3>Mix details</h3></div></div>' +
+            '<div class="admin-record mix-upload-details-grid">' +
+            '<label>Author<input class="mix-upload-author" type="text" readonly></label>' +
+            '<label>Show title<input class="mix-upload-title" type="text" readonly></label>' +
+            '<label>Episode number<input class="mix-upload-number" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="e.g. 113"></label>' +
+            '<label>Extra title<input class="mix-upload-extra" type="text" maxlength="120" placeholder="Optional text after the number"></label>' +
+            '<label>Available from (Cyprus time)<input class="mix-upload-when" type="datetime-local"></label>' +
+            '</div>' +
+            '<p class="mix-upload-preview">File name: <code class="mix-upload-name"></code></p>' +
+            '<p class="admin-cover-hint mix-upload-schedule-hint"></p>' +
+            '<div class="mix-upload-apply-row">' +
+            '<button class="primary-button mix-upload-apply" type="button" disabled>Publish mix</button>' +
+            '<button class="secondary-button mix-upload-reset" type="button">Choose another file</button>' +
+            '<button class="admin-danger-button mix-upload-delete-file" type="button">Delete uploaded file</button>' +
+            '</div>' +
+            '<p class="form-status mix-upload-apply-status" role="status"></p></section>' +
+            '<section class="mix-upload-list-section"><div class="section-heading"><div><p class="eyebrow">MIXES</p><h3>Mixes of the show</h3></div>' +
+            '<span class="analytics-footnote mix-upload-count"></span></div>' +
+            '<p class="admin-cover-hint">Showing mixes of <strong class="mix-upload-list-show"></strong>. Up to ' +
+            (parseInt(data.max_mixes, 10) || 5) + ' mixes per show — when a new mix is published, the oldest one is removed automatically. Edit the episode number/extra title or delete a mix (the file, signature and comments are removed).' +
+            '</p><div class="mix-upload-list"></div><p class="form-status mix-upload-list-status" role="status"></p></section>';
+        panel.innerHTML = html;
+        var showSelect = panel.querySelector('.mix-upload-show-select');
+        if (showSelect && mixUploadState.selectedShow) {
+            for (var si = 0; si < shows.length; si++) {
+                if (mixUploadShowKey(shows[si]) === mixUploadState.selectedShow) {
+                    showSelect.value = String(si);
+                    break;
+                }
+            }
+        }
+        bindMixUploadPanel(panel);
+        mixUploadUpdateMixesForShow(panel);
+    }
+
+    function formatMixDuration(seconds) {
+        seconds = parseInt(seconds, 10) || 0;
+        var hours = Math.floor(seconds / 3600);
+        var minutes = Math.floor((seconds % 3600) / 60);
+        var secs = seconds % 60;
+        return (hours ? hours + ':' + ('0' + minutes).slice(-2) : String(minutes)) + ':' + ('0' + secs).slice(-2);
+    }
+
+    function resetMixUploadForm(panel) {
+        mixUploadState.token = '';
+        mixUploadState.info = null;
+        var details = panel.querySelector('.mix-upload-details');
+        if (details) {
+            details.hidden = true;
+        }
+        var status = panel.querySelector('.mix-upload-status');
+        if (status) {
+            status.className = 'form-status mix-upload-status';
+            status.textContent = '';
+        }
+        var applyStatus = panel.querySelector('.mix-upload-apply-status');
+        if (applyStatus) {
+            applyStatus.className = 'form-status mix-upload-apply-status';
+            applyStatus.textContent = '';
+        }
+        var progress = panel.querySelector('.mix-upload-progress');
+        if (progress) {
+            progress.hidden = true;
+        }
+        var fileName = panel.querySelector('.mix-upload-file-name');
+        if (fileName) {
+            fileName.textContent = '';
+        }
+    }
+
+    function cancelMixUploadFile(panel) {
+        var token = mixUploadState.token;
+        if (token) {
+            residentRequest('POST', '', { action: 'mix_cancel_upload', token: token }, function () { });
+        }
+        resetMixUploadForm(panel);
+        showToast('Uploaded file deleted.');
+    }
+
+    function mixUploadShowDetails(panel) {
+        var details = panel.querySelector('.mix-upload-details');
+        if (!details) {
+            return;
+        }
+        details.hidden = false;
+        mixUploadRefreshShowFields(panel);
+        var applyBtn = panel.querySelector('.mix-upload-apply');
+        if (applyBtn) {
+            applyBtn.disabled = false;
+        }
+        var applyStatus = panel.querySelector('.mix-upload-apply-status');
+        if (applyStatus) {
+            applyStatus.className = 'form-status mix-upload-apply-status';
+            applyStatus.textContent = '';
+        }
+        var numberInput = panel.querySelector('.mix-upload-number');
+        if (numberInput) {
+            numberInput.focus();
+        }
+    }
+
+    function mixUploadRandomToken() {
+        var hex = '';
+        if (window.crypto && window.crypto.getRandomValues) {
+            var bytes = new Uint8Array(16);
+            window.crypto.getRandomValues(bytes);
+            for (var i = 0; i < bytes.length; i++) {
+                hex += ('0' + bytes[i].toString(16)).slice(-2);
+            }
+            return hex;
+        }
+        while (hex.length < 32) {
+            hex += Math.floor(Math.random() * 16).toString(16);
+        }
+        return hex;
+    }
+
+    // The file is uploaded in 1 MB chunks, so PHP upload_max_filesize / post_max_size cannot block large mixes.
+    function uploadMixTempFile(panel, file) {
+        var status = panel.querySelector('.mix-upload-status');
+        var progress = panel.querySelector('.mix-upload-progress');
+        var bar = panel.querySelector('.mix-upload-progress-bar');
+        var details = panel.querySelector('.mix-upload-details');
+        if (details) {
+            details.hidden = true;
+        }
+        if (!/\.mp3$/i.test(file.name)) {
+            if (status) {
+                status.className = 'form-status is-error mix-upload-status';
+                status.textContent = 'Only MP3 files are accepted.';
+            }
+            return;
+        }
+        if (!file.size) {
+            if (status) {
+                status.className = 'form-status is-error mix-upload-status';
+                status.textContent = 'The file is empty.';
+            }
+            return;
+        }
+        if (file.size > 524288000) {
+            if (status) {
+                status.className = 'form-status is-error mix-upload-status';
+                status.textContent = 'The file is too large (max 500 MB).';
+            }
+            return;
+        }
+        if (mixUploadState.token) {
+            residentRequest('POST', '', { action: 'mix_cancel_upload', token: mixUploadState.token }, function () { });
+        }
+        mixUploadState.token = '';
+        mixUploadState.info = null;
+        if (progress) {
+            progress.hidden = false;
+        }
+        if (bar) {
+            bar.style.width = '0%';
+        }
+        if (status) {
+            status.className = 'form-status mix-upload-status';
+            status.textContent = 'Uploading…';
+        }
+        var token = mixUploadRandomToken();
+        var chunkSize = 1024 * 1024;
+        var chunks = Math.ceil(file.size / chunkSize) || 1;
+        var index = 0;
+        var uploadedBytes = 0;
+
+        function setProgress(percent) {
+            if (bar) {
+                bar.style.width = percent + '%';
+            }
+            if (status) {
+                status.textContent = 'Uploading… ' + percent + '%';
+            }
+        }
+
+        function fail(data, httpStatus) {
+            if (progress) {
+                progress.hidden = true;
+            }
+            if (status) {
+                status.className = 'form-status is-error mix-upload-status';
+                status.textContent = getMixUploadErrorMessage(data, httpStatus);
+            }
+        }
+
+        function sendNextChunk() {
+            var start = index * chunkSize;
+            var end = Math.min(file.size, start + chunkSize);
+            var part = file.slice(start, end);
+            var formData = new FormData();
+            formData.append('chunk', part, 'chunk.bin');
+            var xhr = new XMLHttpRequest();
+            xhr.open('POST', rootUrl('resident_tools.php?action=mix_upload_chunk&token=' + token +
+                '&index=' + index + '&chunks=' + chunks + '&filename=' + encodeURIComponent(file.name)), true);
+            xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+            xhr.setRequestHeader('Authorization', 'Bearer ' + getToken());
+            xhr.upload.onprogress = function (event) {
+                if (event.lengthComputable) {
+                    var loaded = uploadedBytes + Math.min(event.loaded, end - start);
+                    setProgress(Math.max(0, Math.min(100, Math.round((loaded / file.size) * 100))));
+                }
+            };
+            xhr.onreadystatechange = function () {
+                if (xhr.readyState !== 4) {
+                    return;
+                }
+                var data = null;
+                try { data = JSON.parse(xhr.responseText); } catch (error) { data = null; }
+                if (xhr.status < 200 || xhr.status >= 300 || !data || !data.ok) {
+                    fail(data, xhr.status);
+                    return;
+                }
+                uploadedBytes = end;
+                index++;
+                if (index < chunks) {
+                    sendNextChunk();
+                    return;
+                }
+                mixUploadState.token = data.token || token;
+                mixUploadState.info = data;
+                if (status) {
+                    status.className = 'form-status is-success mix-upload-status';
+                    status.textContent = 'Uploaded: ' + (data.filename || file.name) + ' · ' + data.bitrate + ' kbps' +
+                        (data.duration ? ' · ' + formatMixDuration(data.duration) : '');
+                }
+                mixUploadShowDetails(panel);
+            };
+            xhr.onerror = function () {
+                fail(null, 0);
+            };
+            xhr.send(formData);
+        }
+
+        sendNextChunk();
+    }
+
+    function applyMixUpload(panel) {
+        var show = mixUploadSelectedShow(panel);
+        var token = mixUploadState.token;
+        var status = panel.querySelector('.mix-upload-apply-status');
+        var button = panel.querySelector('.mix-upload-apply');
+        if (!show || !token) {
+            if (status) {
+                status.className = 'form-status is-error mix-upload-apply-status';
+                status.textContent = 'Choose and upload an MP3 file first.';
+            }
+            return;
+        }
+        var numberInput = panel.querySelector('.mix-upload-number');
+        var extraInput = panel.querySelector('.mix-upload-extra');
+        var whenInput = panel.querySelector('.mix-upload-when');
+        var number = numberInput ? numberInput.value.replace(/[^0-9]/g, '') : '';
+        var extra = extraInput ? extraInput.value.trim() : '';
+        if (!whenInput || !whenInput.value) {
+            if (status) {
+                status.className = 'form-status is-error mix-upload-apply-status';
+                status.textContent = 'Choose the date and time when the mix becomes available.';
+            }
+            return;
+        }
+        if (button) {
+            button.disabled = true;
+        }
+        if (status) {
+            status.className = 'form-status mix-upload-apply-status';
+            status.textContent = 'Publishing…';
+        }
+        residentRequest('POST', '', {
+            action: 'mix_apply',
+            token: token,
+            author: show.author,
+            title: show.title,
+            number: number,
+            extra: extra,
+            activate_local: whenInput.value
+        }, function (code, data) {
+            if (button) {
+                button.disabled = false;
+            }
+            if (code < 200 || code >= 300 || !data || !data.ok) {
+                if (status) {
+                    status.className = 'form-status is-error mix-upload-apply-status';
+                    status.textContent = getMixUploadErrorMessage(data, code);
+                }
+                return;
+            }
+            podcastCache = null;
+            delete feedCache[legacyUrl('data/main.txt')];
+            var removed = data.removed || [];
+            var message = (data.queued ? 'Mix scheduled: ' : 'Mix published: ') + data.title;
+            if (removed.length) {
+                message += '. Oldest mix removed: ' + removed.join(', ');
+            }
+            showToast(message);
+            mixUploadState.token = '';
+            mixUploadState.info = null;
+            loadMixUploadPanel(panel, adminSectionRequest);
+        });
+    }
+
+    function bindMixUploadPanel(panel) {
+        var select = panel.querySelector('.mix-upload-show-select');
+        if (select) {
+            select.addEventListener('change', function () {
+                mixUploadRefreshShowFields(panel);
+                mixUploadUpdateMixesForShow(panel);
+            });
+        }
+        var fileInput = panel.querySelector('.mix-upload-file');
+        if (fileInput) {
+            fileInput.addEventListener('change', function () {
+                var file = this.files && this.files.length ? this.files[0] : null;
+                this.value = '';
+                if (!file) {
+                    return;
+                }
+                var fileName = panel.querySelector('.mix-upload-file-name');
+                if (fileName) {
+                    fileName.textContent = file.name;
+                }
+                uploadMixTempFile(panel, file);
+            });
+        }
+        var numberInput = panel.querySelector('.mix-upload-number');
+        if (numberInput) {
+            numberInput.addEventListener('input', function () {
+                var digits = this.value.replace(/[^0-9]/g, '').slice(0, 6);
+                if (digits !== this.value) {
+                    this.value = digits;
+                }
+                mixUploadUpdatePreview(panel);
+            });
+        }
+        var extraInput = panel.querySelector('.mix-upload-extra');
+        if (extraInput) {
+            extraInput.addEventListener('input', function () {
+                mixUploadUpdatePreview(panel);
+            });
+        }
+        var applyBtn = panel.querySelector('.mix-upload-apply');
+        if (applyBtn) {
+            applyBtn.addEventListener('click', function () {
+                applyMixUpload(panel);
+            });
+        }
+        var resetBtn = panel.querySelector('.mix-upload-reset');
+        if (resetBtn) {
+            resetBtn.addEventListener('click', function () {
+                resetMixUploadForm(panel);
+            });
+        }
+        var deleteFileBtn = panel.querySelector('.mix-upload-delete-file');
+        if (deleteFileBtn) {
+            deleteFileBtn.addEventListener('click', function () {
+                if (!mixUploadState.token && !mixUploadState.info) {
+                    resetMixUploadForm(panel);
+                    return;
+                }
+                if (!window.confirm('Delete the uploaded file from the server? You will need to choose and upload it again.')) {
+                    return;
+                }
+                cancelMixUploadFile(panel);
+            });
+        }
+    }
+
+    function renderMixUploadList(panel, mixes) {
+        var list = panel.querySelector('.mix-upload-list');
+        var count = panel.querySelector('.mix-upload-count');
+        if (!list) {
+            return;
+        }
+        if (count) {
+            count.textContent = mixes.length ? mixes.length + ' mix' + (mixes.length === 1 ? '' : 'es') : '';
+        }
+        if (!mixes.length) {
+            list.innerHTML = '<div class="empty-state"><p>There are no mixes for this show yet.</p></div>';
+            return;
+        }
+        var html = '';
+        for (var i = 0; i < mixes.length; i++) {
+            var mix = mixes[i];
+            var when = mix.activate_at ? new Date(mix.activate_at * 1000).toLocaleString() : '';
+            var statusLabel = mix.status === 'scheduled' ? 'Scheduled: ' + when : 'Active · ' + when;
+            var showLine = mix.show_title ? (mix.show_title + (mix.show_author ? ' · ' + mix.show_author : '')) : 'Unrecognised show';
+            html += '<article class="mix-upload-row" data-name="' + escapeHtml(mix.name) + '">' +
+                '<div class="mix-upload-row-main">' +
+                '<strong title="' + escapeHtml(mix.name) + '">' + escapeHtml(mix.title) + '</strong>' +
+                '<small>' + escapeHtml(showLine) + ' · <span class="mix-upload-status-badge' + (mix.status === 'scheduled' ? ' is-scheduled' : '') + '">' +
+                escapeHtml(statusLabel) + '</span>' + (mix.likes ? ' · ♥ ' + (parseInt(mix.likes, 10) || 0) : '') + '</small>' +
+                '</div>' +
+                '<div class="mix-upload-row-actions">' +
+                '<button class="secondary-button mix-upload-edit-toggle" type="button">Edit</button>' +
+                '<button class="admin-danger-button mix-upload-delete" type="button">Delete</button>' +
+                '</div>' +
+                '<form class="mix-upload-edit-form" hidden>' +
+                '<label>Episode number<input class="mix-upload-edit-number" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" value="' + escapeHtml(mix.number || '') + '"></label>' +
+                '<label>Extra title<input class="mix-upload-edit-extra" type="text" maxlength="120" value="' + escapeHtml(mix.extra || '') + '"></label>' +
+                '<div class="mix-upload-edit-actions">' +
+                '<button class="primary-button" type="submit">Save</button>' +
+                '<button class="secondary-button mix-upload-edit-cancel" type="button">Cancel</button>' +
+                '</div>' +
+                '<p class="form-status" role="status"></p>' +
+                '</form>' +
+                '</article>';
+        }
+        list.innerHTML = html;
+        bindMixUploadList(panel, list);
+    }
+
+    function bindMixUploadList(panel, list) {
+        var rows = list.querySelectorAll('.mix-upload-row');
+        for (var i = 0; i < rows.length; i++) {
+            (function (row) {
+                var toggle = row.querySelector('.mix-upload-edit-toggle');
+                var form = row.querySelector('.mix-upload-edit-form');
+                var cancel = row.querySelector('.mix-upload-edit-cancel');
+                var deleteBtn = row.querySelector('.mix-upload-delete');
+                var numberInput = row.querySelector('.mix-upload-edit-number');
+                if (toggle && form) {
+                    toggle.addEventListener('click', function () {
+                        form.hidden = !form.hidden;
+                        toggle.textContent = form.hidden ? 'Edit' : 'Close';
+                    });
+                }
+                if (cancel && form) {
+                    cancel.addEventListener('click', function () {
+                        form.hidden = true;
+                        if (toggle) {
+                            toggle.textContent = 'Edit';
+                        }
+                    });
+                }
+                if (numberInput) {
+                    numberInput.addEventListener('input', function () {
+                        var digits = this.value.replace(/[^0-9]/g, '').slice(0, 6);
+                        if (digits !== this.value) {
+                            this.value = digits;
+                        }
+                    });
+                }
+                if (form) {
+                    form.addEventListener('submit', function (event) {
+                        event.preventDefault();
+                        var status = form.querySelector('.form-status');
+                        var button = form.querySelector('button[type="submit"]');
+                        if (button) {
+                            button.disabled = true;
+                        }
+                        if (status) {
+                            status.className = 'form-status';
+                            status.textContent = 'Saving…';
+                        }
+                        var extraField = form.querySelector('.mix-upload-edit-extra');
+                        residentRequest('POST', '', {
+                            action: 'mix_edit',
+                            name: row.getAttribute('data-name'),
+                            number: numberInput ? numberInput.value.replace(/[^0-9]/g, '') : '',
+                            extra: extraField ? extraField.value.trim() : ''
+                        }, function (code, data) {
+                            if (button) {
+                                button.disabled = false;
+                            }
+                            if (code < 200 || code >= 300 || !data || !data.ok) {
+                                if (status) {
+                                    status.className = 'form-status is-error';
+                                    status.textContent = getMixUploadErrorMessage(data, code);
+                                }
+                                return;
+                            }
+                            podcastCache = null;
+                            delete feedCache[legacyUrl('data/main.txt')];
+                            showToast('Mix updated: ' + data.title);
+                            loadMixUploadPanel(panel, adminSectionRequest);
+                        });
+                    });
+                }
+                if (deleteBtn) {
+                    deleteBtn.addEventListener('click', function () {
+                        var name = row.getAttribute('data-name') || '';
+                        if (!window.confirm('Delete this mix? The MP3 file, its waveform signature and comments will be removed from the server.')) {
+                            return;
+                        }
+                        var listStatus = panel.querySelector('.mix-upload-list-status');
+                        deleteBtn.disabled = true;
+                        if (listStatus) {
+                            listStatus.className = 'form-status mix-upload-list-status';
+                            listStatus.textContent = 'Deleting…';
+                        }
+                        residentRequest('POST', '', { action: 'mix_delete', name: name }, function (code, data) {
+                            deleteBtn.disabled = false;
+                            if (code < 200 || code >= 300 || !data || !data.ok) {
+                                if (listStatus) {
+                                    listStatus.className = 'form-status is-error mix-upload-list-status';
+                                    listStatus.textContent = getMixUploadErrorMessage(data, code);
+                                }
+                                return;
+                            }
+                            podcastCache = null;
+                            delete feedCache[legacyUrl('data/main.txt')];
+                            showToast('Mix deleted.');
+                            loadMixUploadPanel(panel, adminSectionRequest);
+                        });
+                    });
+                }
+            })(rows[i]);
+        }
     }
 
     function renderAdminChat(panel, messages) {
@@ -7728,11 +9700,19 @@
         var total = parseInt(data.total, 10) || 0;
         var offset = parseInt(data.offset, 10) || 0;
         trackAdminState.limit = parseInt(data.limit, 10) || 50;
+        var signatures = data.signatures || {};
+        var signatureTotal = parseInt(signatures.total, 10) || 0;
+        var signatureMissing = parseInt(signatures.missing_total, 10) || 0;
         var filters = [['all', 'All tracks'], ['active', 'Active only'], ['inactive', 'Inactive only']];
         var html = '<div class="section-heading"><div><p class="eyebrow">ADMINISTRATION</p><h2>Track base</h2></div>' +
             '<div class="battle-admin-heading-actions"><button class="secondary-button" type="button" data-action="admin-open" data-admin-section="track-scan">Update Base</button></div></div>' +
             '<p class="analytics-footnote">' + (parseInt(data.active_total, 10) || 0) + ' active · ' +
             (parseInt(data.inactive_total, 10) || 0) + ' inactive. Inactive records keep their likes but are skipped by rotation, search and the cover finder.</p>' +
+            '<p class="analytics-footnote admin-signature-summary">' +
+            (signatureMissing
+                ? 'Signatures (Waves): <strong>' + signatureMissing + '</strong> missing of ' + signatureTotal + ' track' + (signatureTotal === 1 ? '' : 's') + ' — see the list below.'
+                : 'Signatures (Waves): all ' + signatureTotal + ' track' + (signatureTotal === 1 ? '' : 's') + ' have a PNG.') +
+            '</p>' +
             '<form class="admin-track-toolbar" role="search"><input name="q" type="search" maxlength="120" autocomplete="off" placeholder="Filter by artist, title or genre" value="' + escapeHtml(trackAdminState.query) + '">' +
             '<select name="filter" aria-label="Status filter">';
         for (var f = 0; f < filters.length; f++) {
@@ -7740,12 +9720,14 @@
         }
         html += '</select><button class="secondary-button" type="submit">Apply</button></form>';
         if (!rows.length) {
-            panel.innerHTML = html + '<div class="empty-state"><p>No tracks match this filter.</p></div>';
+            panel.innerHTML = html + '<div class="empty-state"><p>No tracks match this filter.</p></div>' +
+                missingSignaturesMarkup(signatures) + orphanSignaturesMarkup();
             bindAdminTracks(panel);
+            bindAdminOrphanSignatures(panel);
             return;
         }
-        var columns = [['name', 'Track'], ['genre', 'Genre'], ['likes', 'Likes'], ['added', 'Added'], ['status', 'Status']];
-        html += '<div class="admin-track-head">';
+        var columns = [['name', 'Track'], ['genre', 'Genre'], ['likes', 'Likes'], ['added', 'Added'], ['status', 'Status'], ['signature', 'Waves']];
+        html += '<div class="admin-track-head"><span class="admin-track-head-label">Cover</span>';
         for (var c = 0; c < columns.length; c++) {
             html += '<button type="button" data-action="admin-track-sort" data-sort="' + columns[c][0] + '">' +
                 columns[c][1] + trackSortArrow(columns[c][0]) + '</button>';
@@ -7754,11 +9736,15 @@
         for (var i = 0; i < rows.length; i++) {
             var row = rows[i];
             html += '<div class="admin-track-row' + (row.active ? '' : ' is-inactive') + '">' +
+                adminTrackCoverMarkup(row) +
                 '<strong title="' + escapeHtml(row.name) + '">' + escapeHtml(String(row.name).replace(/\.mp3$/i, '')) + '</strong>' +
                 '<span title="' + escapeHtml(row.genre || '') + '">' + escapeHtml(row.genre || '—') + '</span>' +
                 '<span>' + (parseInt(row.likes, 10) || 0) + '</span>' +
                 '<span>' + escapeHtml(formatDate(row.added) || '—') + '</span>' +
                 '<span class="admin-track-state-label">' + (row.active ? 'active' : 'inactive') + '</span>' +
+                '<span class="admin-track-signature' + (row.signature === true ? ' is-present' : (row.signature === false ? ' is-missing' : '')) + '" title="' +
+                (row.signature === true ? 'Waves signature present' : (row.signature === false ? 'Waves signature missing' : 'No signature info')) + '">' +
+                (row.signature === true ? '✓' : (row.signature === false ? 'missing' : '—')) + '</span>' +
                 '<button class="admin-track-state" type="button" data-action="admin-track-state" data-track="' + escapeHtml(row.name) +
                 '" data-active="' + (row.active ? '1' : '0') + '">' + (row.active ? 'Deactivate' : 'Activate') + '</button></div>';
         }
@@ -7767,22 +9753,448 @@
             (offset + 1) + '–' + (offset + rows.length) + ' of ' + total + '</span>' +
             '<button class="secondary-button" type="button" data-action="admin-track-page" data-page="next"' +
             (offset + rows.length < total ? '' : ' disabled') + '>Next</button></div>';
-        panel.innerHTML = html;
+        panel.innerHTML = html + missingSignaturesMarkup(signatures) + orphanSignaturesMarkup();
         bindAdminTracks(panel);
+        bindAdminOrphanSignatures(panel);
+    }
+
+    function missingSignaturesMarkup(signatures) {
+        var missing = signatures && signatures.missing ? signatures.missing : [];
+        if (!missing.length) {
+            return '';
+        }
+        var html = '<section class="admin-missing-signatures">' +
+            '<h3 class="cover-finder-subtitle">Missing signatures (' + missing.length + ')</h3>' +
+            '<p class="admin-cover-hint">Tracks in the base without a waveform PNG in mp3_lradio/main/base/&lt;genre&gt;/Waves/.</p>' +
+            '<div class="admin-cover-list missing-signature-list">';
+        for (var i = 0; i < missing.length; i++) {
+            var item = missing[i];
+            var meta = (item.genre || 'no genre') + ' · ' + (item.expected || '') + (item.active === false ? ' · inactive' : '');
+            html += '<article class="admin-cover-row orphan-row">' +
+                '<div class="orphan-row-main"><div class="orphan-row-copy"><strong>' +
+                escapeHtml(String(item.name || '').replace(/\.mp3$/i, '')) + '</strong><small>' + escapeHtml(meta) + '</small></div></div>' +
+                '</article>';
+        }
+        html += '</div></section>';
+        return html;
+    }
+
+    function orphanSignaturesMarkup() {
+        return '<section class="orphan-signatures">' +
+            '<h3 class="cover-finder-subtitle">Orphan signatures</h3>' +
+            '<p class="admin-cover-hint">Waveform images in the Waves folders that no active track uses (removed or inactive tracks).</p>' +
+            '<div class="cover-finder-controls">' +
+            '<button class="secondary-button" type="button" data-orphan-waves-scan>Check orphan signatures</button>' +
+            '<button class="admin-danger-button" type="button" data-orphan-waves-delete disabled>Delete all orphan signatures</button>' +
+            '</div>' +
+            '<p class="form-status orphan-waves-status" role="status"></p>' +
+            '<div class="admin-cover-list orphan-wave-list"></div>' +
+            '</section>';
+    }
+
+    function bindAdminOrphanSignatures(panel) {
+        var scanBtn = panel.querySelector('[data-orphan-waves-scan]');
+        var deleteBtn = panel.querySelector('[data-orphan-waves-delete]');
+        var statusEl = panel.querySelector('.orphan-waves-status');
+        var list = panel.querySelector('.orphan-wave-list');
+        if (!scanBtn || !deleteBtn || !statusEl || !list) {
+            return;
+        }
+        var orphanWaves = [];
+
+        function render() {
+            if (!orphanWaves.length) {
+                list.innerHTML = '';
+                deleteBtn.disabled = true;
+                return;
+            }
+            var html = '';
+            var lastFolder = '';
+            for (var i = 0; i < orphanWaves.length; i++) {
+                var item = orphanWaves[i];
+                if (item.folder !== lastFolder) {
+                    lastFolder = item.folder;
+                    html += '<div class="orphan-folder-heading">' + escapeHtml(item.folder) + '</div>';
+                }
+                html += '<article class="admin-cover-row orphan-row" data-file="' + escapeHtml(item.file) + '">' +
+                    '<div class="orphan-row-main">' +
+                    '<img class="orphan-wave" src="' + escapeHtml(legacyUrl(item.url)) + '" alt="" loading="lazy">' +
+                    '<div class="orphan-row-copy"><strong>' + escapeHtml(item.name) + '</strong><small>' + orphanSizeKb(item.size) + ' KB</small></div>' +
+                    '</div>' +
+                    '<div class="admin-cover-actions"><button class="admin-danger-button orphan-remove" type="button">Delete</button></div>' +
+                    '</article>';
+            }
+            list.innerHTML = html;
+            var buttons = list.querySelectorAll('.orphan-remove');
+            for (var b = 0; b < buttons.length; b++) {
+                buttons[b].addEventListener('click', function () {
+                    var row = this.closest ? this.closest('.orphan-row') : null;
+                    if (!row) {
+                        return;
+                    }
+                    remove([row.getAttribute('data-file')], function () { scan(); });
+                });
+            }
+            deleteBtn.disabled = false;
+        }
+
+        function remove(files, done, totals) {
+            totals = totals || { deleted: 0, failed: 0 };
+            if (!files.length) {
+                if (done) {
+                    done(totals);
+                }
+                return;
+            }
+            var batch = files.slice(0, 100);
+            var rest = files.slice(100);
+            setOrphanStatus(statusEl, 'Deleting orphan signatures…', '');
+            requestJson('POST', rootUrl('admin_tools.php'), JSON.stringify({ action: 'orphan_wave_delete', files: batch }), getToken(), function (code, data) {
+                if (code < 200 || code >= 300 || !data || !data.ok) {
+                    var errorMessage = 'Could not delete signatures: ' + getAdminErrorMessage(data, code);
+                    setOrphanStatus(statusEl, errorMessage, 'notice notice-error');
+                    showToast(errorMessage);
+                    return;
+                }
+                totals.deleted += parseInt(data.deleted, 10) || 0;
+                totals.failed += data.failed ? data.failed.length : 0;
+                if (rest.length) {
+                    remove(rest, done, totals);
+                    return;
+                }
+                var message = 'Deleted ' + totals.deleted + ' orphan signature' + (totals.deleted === 1 ? '' : 's') +
+                    (totals.failed ? ', ' + totals.failed + ' could not be deleted' : '') + '.';
+                setOrphanStatus(statusEl, message, totals.failed ? 'notice notice-warning' : 'notice notice-success');
+                showToast(message);
+                if (done) {
+                    done(totals);
+                }
+            });
+        }
+
+        function scan() {
+            setOrphanStatus(statusEl, 'Checking Waves folders…', '');
+            requestJson('GET', rootUrl('admin_tools.php?section=cover_finder&action=orphan_waves'), null, getToken(), function (code, data) {
+                if (code < 200 || code >= 300 || !data || !data.ok) {
+                    setOrphanStatus(statusEl, 'Could not check signatures: ' + getAdminErrorMessage(data, code), 'notice notice-error');
+                    return;
+                }
+                orphanWaves = data.orphans || [];
+                render();
+                if (!orphanWaves.length) {
+                    setOrphanStatus(statusEl, 'No orphan signatures: ' + (data.total || 0) + ' image(s) scanned, all belong to tracks in the base.', 'notice notice-info');
+                    return;
+                }
+                setOrphanStatus(statusEl, orphanWaves.length + ' orphan signature' +
+                    (orphanWaves.length === 1 ? '' : 's') + ' found (' + (data.total || 0) + ' image(s) scanned).', 'notice notice-warning');
+            });
+        }
+
+        scanBtn.addEventListener('click', scan);
+        deleteBtn.addEventListener('click', function () {
+            if (!orphanWaves.length) {
+                return;
+            }
+            if (!window.confirm('Delete all ' + orphanWaves.length + ' orphan signature(s) from the server?')) {
+                return;
+            }
+            var files = [];
+            for (var i = 0; i < orphanWaves.length; i++) {
+                files.push(orphanWaves[i].file);
+            }
+            deleteBtn.disabled = true;
+            remove(files, function () {
+                scan();
+            });
+        });
+    }
+
+    // ---- Track base: cover preview (custom / show logo / web / station logo) and replacement ----
+    var adminTrackCoverCache = {};
+
+    function adminTrackCoverMarkup(row) {
+        var fallback = rootUrl('assets/img/lugaradio_white.jpg');
+        var hasCover = !!row.cover;
+        var coverUrl = hasCover ? legacyUrl(row.cover) : fallback;
+        return '<div class="admin-track-cover' + (hasCover ? ' is-custom' : '') + '" data-track="' + escapeHtml(row.name) + '"' +
+            ' data-cover="' + (hasCover ? escapeHtml(row.cover) : '') + '">' +
+            '<label class="admin-track-cover-thumb" title="Click to change the cover">' +
+            '<img class="admin-track-cover-img" src="' + escapeHtml(coverUrl) + '" alt="" loading="lazy"' +
+            ' onerror="this.onerror=null;this.src=\'' + fallback + '\'">' +
+            '<input type="file" class="admin-track-cover-file" accept="image/jpeg,image/png,image/gif" hidden></label>' +
+            '<button type="button" class="admin-track-cover-remove"' + (hasCover ? '' : ' hidden') +
+            ' title="Remove uploaded cover" aria-label="Remove uploaded cover">×</button>' +
+            '<div class="admin-track-cover-meta">' +
+            '<span class="admin-track-cover-source' + (hasCover ? ' is-custom' : '') + '" title="' +
+            (hasCover ? 'Custom cover uploaded in the admin' : 'Searching which cover the site uses…') + '">' +
+            (hasCover ? 'Custom' : 'Auto') + '</span>' +
+            '<span class="admin-track-cover-buttons">' +
+            '<label class="admin-track-cover-btn">Change<input type="file" class="admin-track-cover-file" accept="image/jpeg,image/png,image/gif" hidden></label>' +
+            '<button type="button" class="admin-track-cover-btn admin-track-cover-paste" title="Paste a copied image from the clipboard">Paste</button>' +
+            '</span>' +
+            '<small class="admin-track-cover-status" role="status"></small>' +
+            '</div></div>';
+    }
+
+    // Resolves which artwork the site picks automatically: show logo -> iTunes search -> station logo.
+    function resolveAdminTrackCoverSource(trackName, callback) {
+        var cacheKey = String(trackName || '').toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(adminTrackCoverCache, cacheKey)) {
+            callback(adminTrackCoverCache[cacheKey]);
+            return;
+        }
+        var track = parseTrackName(trackName);
+        findShowArtwork(track, function (showUrl) {
+            if (showUrl) {
+                adminTrackCoverCache[cacheKey] = { url: showUrl, source: 'show' };
+                callback(adminTrackCoverCache[cacheKey]);
+                return;
+            }
+            findItunesArtwork(track, function (itunesUrl) {
+                adminTrackCoverCache[cacheKey] = itunesUrl
+                    ? { url: itunesUrl, source: 'itunes' }
+                    : { url: '', source: 'fallback' };
+                callback(adminTrackCoverCache[cacheKey]);
+            });
+        });
+    }
+
+    function applyTrackCoverPreview(coverEl, result) {
+        if (!coverEl || !result || coverEl.getAttribute('data-cover')) {
+            return; // a custom cover was already set while the lookup was running
+        }
+        var img = coverEl.querySelector('.admin-track-cover-img');
+        var label = coverEl.querySelector('.admin-track-cover-source');
+        if (img && result.url) {
+            img.src = result.url;
+        }
+        if (label) {
+            if (result.source === 'show') {
+                label.textContent = 'Show';
+                label.title = 'Uses the mixshow logo (matched by show title from the Air Schedule)';
+            } else if (result.source === 'itunes') {
+                label.textContent = 'Web';
+                label.title = 'Artwork found on the internet (iTunes search)';
+            } else {
+                label.textContent = 'Logo';
+                label.title = 'No artwork found — the station logo is shown';
+            }
+        }
+        coverEl.setAttribute('data-cover-source', result.source || '');
+    }
+
+    function resolveTrackBaseCovers(panel) {
+        var covers = panel.querySelectorAll('.admin-track-cover[data-cover=""]');
+        if (!covers.length) {
+            return;
+        }
+        var index = 0;
+        var active = 0;
+        function pump() {
+            if (!panel.isConnected || panel.hidden) {
+                return;
+            }
+            while (active < 3 && index < covers.length) {
+                (function (coverEl) {
+                    active++;
+                    resolveAdminTrackCoverSource(coverEl.getAttribute('data-track') || '', function (result) {
+                        active--;
+                        if (panel.isConnected && !panel.hidden && coverEl.parentNode) {
+                            applyTrackCoverPreview(coverEl, result);
+                        }
+                        pump();
+                    });
+                })(covers[index++]);
+            }
+        }
+        pump();
+    }
+
+    function applyTrackCoverToRow(coverEl, coverUrl) {
+        if (!coverEl) {
+            return;
+        }
+        var img = coverEl.querySelector('.admin-track-cover-img');
+        var source = coverEl.querySelector('.admin-track-cover-source');
+        var removeBtn = coverEl.querySelector('.admin-track-cover-remove');
+        var fallback = rootUrl('assets/img/lugaradio_white.jpg');
+        if (coverUrl) {
+            if (img) {
+                img.src = coverUrl;
+            }
+            coverEl.setAttribute('data-cover', coverUrl);
+            coverEl.setAttribute('data-cover-source', 'custom');
+            coverEl.classList.add('is-custom');
+            if (source) {
+                source.textContent = 'Custom';
+                source.title = 'Custom cover uploaded in the admin';
+                source.classList.add('is-custom');
+            }
+            if (removeBtn) {
+                removeBtn.hidden = false;
+            }
+        } else {
+            coverEl.setAttribute('data-cover', '');
+            coverEl.classList.remove('is-custom');
+            if (img) {
+                img.src = fallback;
+            }
+            if (source) {
+                source.textContent = 'Auto';
+                source.title = 'Searching which cover the site uses…';
+                source.classList.remove('is-custom');
+            }
+            if (removeBtn) {
+                removeBtn.hidden = true;
+            }
+        }
+    }
+
+    function refreshTrackCoverAuto(coverEl) {
+        var trackName = coverEl ? (coverEl.getAttribute('data-track') || '') : '';
+        if (!coverEl || !trackName) {
+            return;
+        }
+        resolveAdminTrackCoverSource(trackName, function (result) {
+            if (coverEl.parentNode && !coverEl.getAttribute('data-cover')) {
+                applyTrackCoverPreview(coverEl, result);
+            }
+        });
+    }
+
+    function uploadTrackCoverBlob(trackName, blob, status, done, coverEl) {
+        var formData = new FormData();
+        formData.append('avatar', blob, 'cover.jpg');
+        request('POST', rootUrl('admin_tools.php?action=track_cover&track=' + encodeURIComponent(trackName)), formData, {
+            Authorization: 'Bearer ' + getToken()
+        }, function (code, responseText) {
+            var data = null;
+            try { data = JSON.parse(responseText); } catch (error) { data = null; }
+            if (code < 200 || code >= 300 || !data || !data.ok) {
+                if (status) {
+                    status.textContent = 'The cover could not be saved' + (data && data.error ? ' (' + data.error + ')' : '') + '.';
+                }
+                done(false);
+                return;
+            }
+            var coverUrl = data.cover ? legacyUrl(data.cover) : '';
+            if (coverUrl) {
+                applyTrackCoverToRow(coverEl, coverUrl);
+                adminTrackCoverCache[String(trackName || '').toLowerCase()] = { url: coverUrl, source: 'custom' };
+            }
+            resetLocalCovers();
+            if (status) {
+                status.textContent = '';
+            }
+            showToast('Track cover saved.');
+            done(true);
+        });
+    }
+
+    function openTrackCoverEditor(coverEl, image) {
+        var trackName = coverEl.getAttribute('data-track') || '';
+        var status = coverEl.querySelector('.admin-track-cover-status');
+        openShowLogoEditor(trackName, image, status, '', {
+            title: 'Edit cover image',
+            hint: 'The cover is saved as a square 600×600 JPEG used on the site.',
+            saveLabel: 'Save cover',
+            upload: function (blob, uploadStatus, done) {
+                uploadTrackCoverBlob(trackName, blob, uploadStatus, done, coverEl);
+            }
+        });
+    }
+
+    function bindTrackCoverRow(coverEl) {
+        var trackName = coverEl.getAttribute('data-track') || '';
+        var status = coverEl.querySelector('.admin-track-cover-status');
+        var fileInputs = coverEl.querySelectorAll('.admin-track-cover-file');
+        for (var f = 0; f < fileInputs.length; f++) {
+            fileInputs[f].addEventListener('change', function () {
+                var input = this;
+                var file = input.files && input.files.length ? input.files[0] : null;
+                if (!file) {
+                    return;
+                }
+                input.value = '';
+                if (!/^image\/(jpeg|png|gif)$/.test(file.type) || file.size > 10485760) {
+                    if (status) {
+                        status.textContent = 'Use a JPEG, PNG or GIF under 10 MB.';
+                    }
+                    return;
+                }
+                if (status) {
+                    status.textContent = 'Reading image…';
+                }
+                loadShowLogoImageFromBlob(file, status, function (image) {
+                    openTrackCoverEditor(coverEl, image);
+                });
+            });
+        }
+        var pasteBtn = coverEl.querySelector('.admin-track-cover-paste');
+        if (pasteBtn) {
+            pasteBtn.addEventListener('click', function () {
+                if (status) {
+                    status.textContent = 'Reading the clipboard…';
+                }
+                readClipboardImage(function (blob) {
+                    if (status) {
+                        status.textContent = 'Reading image…';
+                    }
+                    loadShowLogoImageFromBlob(blob, status, function (image) {
+                        openTrackCoverEditor(coverEl, image);
+                    });
+                }, function (message) {
+                    if (status) {
+                        status.textContent = message;
+                    }
+                });
+            });
+        }
+        var removeBtn = coverEl.querySelector('.admin-track-cover-remove');
+        if (removeBtn) {
+            removeBtn.addEventListener('click', function () {
+                if (!window.confirm('Remove the uploaded cover? The site will use the automatic cover again.')) {
+                    return;
+                }
+                if (status) {
+                    status.textContent = 'Removing…';
+                }
+                requestJson('POST', rootUrl('admin_tools.php'), JSON.stringify({ action: 'track_cover_delete', track: trackName }), getToken(), function (code, data) {
+                    if (code < 200 || code >= 300 || !data || !data.ok) {
+                        if (status) {
+                            status.textContent = 'The cover could not be removed.';
+                        }
+                        return;
+                    }
+                    applyTrackCoverToRow(coverEl, '');
+                    delete adminTrackCoverCache[String(trackName || '').toLowerCase()];
+                    resetLocalCovers();
+                    if (status) {
+                        status.textContent = '';
+                    }
+                    showToast('Cover removed. Automatic cover will be used again.');
+                    refreshTrackCoverAuto(coverEl);
+                });
+            });
+        }
     }
 
     function bindAdminTracks(panel) {
         var form = panel.querySelector('.admin-track-toolbar');
-        if (!form) {
-            return;
+        if (form) {
+            form.addEventListener('submit', function (event) {
+                event.preventDefault();
+                trackAdminState.query = form.elements.q.value.trim();
+                trackAdminState.filter = form.elements.filter.value;
+                trackAdminState.offset = 0;
+                loadAdminTracks(panel);
+            });
         }
-        form.addEventListener('submit', function (event) {
-            event.preventDefault();
-            trackAdminState.query = form.elements.q.value.trim();
-            trackAdminState.filter = form.elements.filter.value;
-            trackAdminState.offset = 0;
-            loadAdminTracks(panel);
-        });
+        var coverEls = panel.querySelectorAll('.admin-track-cover');
+        for (var c = 0; c < coverEls.length; c++) {
+            bindTrackCoverRow(coverEls[c]);
+        }
+        resolveTrackBaseCovers(panel);
     }
 
     function sortAdminTracks(button) {
@@ -7863,6 +10275,18 @@
                 payload[input.name] = input.checked ? 1 : 0;
             } else {
                 payload[input.name] = input.value;
+            }
+        }
+        if (action === 'update_user') {
+            payload.shows = [];
+            var showChecks = form.querySelectorAll('.admin-user-show-input');
+            for (var sc = 0; sc < showChecks.length; sc++) {
+                if (showChecks[sc].checked) {
+                    payload.shows.push({
+                        author: showChecks[sc].getAttribute('data-show-author') || '',
+                        title: showChecks[sc].getAttribute('data-show-title') || ''
+                    });
+                }
             }
         }
         if (action === 'update_user' && payload.username === getUserName() && parseInt(payload.level, 10) !== 1) {
@@ -10373,17 +12797,18 @@
         if (!target) {
             return;
         }
-        if (!getToken() || getUserLevel() !== 1) {
+        var listenersLevel = getUserLevel();
+        if (!getToken() || (listenersLevel !== 1 && listenersLevel !== 2)) {
             target.innerHTML = '<div class="notice notice-error">This section is restricted to Admin accounts.</div>';
             return;
         }
-        target.innerHTML = '<div class="loading-state"><span class="loading-spinner"></span><span>Verifying administrator access…</span></div>';
+        target.innerHTML = '<div class="loading-state"><span class="loading-spinner"></span><span>Loading listener statistics…</span></div>';
         requestJson('GET', rootUrl('admin_stats.php?days=14'), null, getToken(), function (status, data) {
             if (currentPage !== 'listeners') {
                 return;
             }
             if (status === 401 || status === 403) {
-                target.innerHTML = '<div class="notice notice-error">Your Admin access could not be verified. Please sign in again.</div>';
+                target.innerHTML = '<div class="notice notice-error">Your access could not be verified. Please sign in again.</div>';
                 return;
             }
             if (status < 200 || status >= 300 || !data || !data.daily) {
@@ -11194,66 +13619,69 @@
         };
         reader.readAsDataURL(blob);
         
+        var MAX_PREVIEW = 600;
+
+        // Canvas size is fixed by the output shape (square crop or the rotated image aspect);
+        // the Scale slider changes the image inside the canvas, not the canvas itself, so the
+        // zoom is actually visible while the canvas keeps its CSS-fitted size.
+        function previewCanvasSize(img) {
+            var rotated = Math.abs(imageState.rotation % 180) === 90;
+            var width = rotated ? img.height : img.width;
+            var height = rotated ? img.width : img.height;
+            if (imageState.cropToSquare) {
+                return { width: MAX_PREVIEW, height: MAX_PREVIEW, rotated: rotated, imageWidth: width, imageHeight: height };
+            }
+            var fit = MAX_PREVIEW / Math.max(width, height);
+            return {
+                width: Math.max(100, Math.round(width * fit)),
+                height: Math.max(100, Math.round(height * fit)),
+                rotated: rotated,
+                imageWidth: width,
+                imageHeight: height
+            };
+        }
+
         function drawImage() {
             var img = imageState.originalImage;
             if (!img) {
                 console.warn('No image to draw');
                 return;
             }
-            
-            // Calculate canvas dimensions based on image and options
-            var canvasW, canvasH;
-            var size = Math.min(img.width, img.height) * imageState.scale;
-            
-            if (imageState.cropToSquare) {
-                canvasW = size;
-                canvasH = size;
-            } else {
-                var w = img.width * imageState.scale;
-                var h = img.height * imageState.scale;
-                if (imageState.rotation % 180 === 90) {
-                    canvasW = h;
-                    canvasH = w;
-                } else {
-                    canvasW = w;
-                    canvasH = h;
-                }
+
+            var layout = previewCanvasSize(img);
+            var canvasW = layout.width;
+            var canvasH = layout.height;
+            if (canvas.width !== canvasW || canvas.height !== canvasH) {
+                canvas.width = canvasW;
+                canvas.height = canvasH;
             }
-            
-            // Limit canvas size to reasonable bounds to avoid browser issues
-            var maxDimension = 2000;
-            if (canvasW > maxDimension || canvasH > maxDimension) {
-                var scale = maxDimension / Math.max(canvasW, canvasH);
-                canvasW = Math.round(canvasW * scale);
-                canvasH = Math.round(canvasH * scale);
-            }
-            
-            // Ensure minimum size
-            canvasW = Math.max(100, Math.round(canvasW));
-            canvasH = Math.max(100, Math.round(canvasH));
-            
-            canvas.width = canvasW;
-            canvas.height = canvasH;
-            
+
+            var baseScale = imageState.cropToSquare
+                ? Math.max(canvasW / layout.imageWidth, canvasH / layout.imageHeight)
+                : Math.min(canvasW / layout.imageWidth, canvasH / layout.imageHeight);
+            var scale = baseScale * imageState.scale;
+            var width = img.width * scale;
+            var height = img.height * scale;
+            var footWidth = layout.rotated ? height : width;
+            var footHeight = layout.rotated ? width : height;
+            var limitX = Math.abs(footWidth - canvasW) / 2;
+            var limitY = Math.abs(footHeight - canvasH) / 2;
+            imageState.offsetX = Math.min(limitX, Math.max(-limitX, imageState.offsetX));
+            imageState.offsetY = Math.min(limitY, Math.max(-limitY, imageState.offsetY));
+
             console.log('Drawing image on canvas:', canvasW, 'x', canvasH, 'scale:', imageState.scale);
-            
+
             // Fill with black background
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, canvasW, canvasH);
-            
+
             // Draw image
             ctx.save();
-            ctx.translate(canvasW / 2, canvasH / 2);
+            ctx.translate(canvasW / 2 + imageState.offsetX, canvasH / 2 + imageState.offsetY);
             ctx.rotate((imageState.rotation * Math.PI) / 180);
-            
-            if (imageState.cropToSquare) {
-                ctx.drawImage(img, -size / 2 + imageState.offsetX, -size / 2 + imageState.offsetY, size, size);
-            } else {
-                var scaledWidth = img.width * imageState.scale;
-                var scaledHeight = img.height * imageState.scale;
-                ctx.drawImage(img, -scaledWidth / 2 + imageState.offsetX, -scaledHeight / 2 + imageState.offsetY, scaledWidth, scaledHeight);
-            }
-            
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, -width / 2, -height / 2, width, height);
             ctx.restore();
         }
         
@@ -11274,8 +13702,10 @@
         document.addEventListener('mousemove', function (e) {
             if (!isDragging) return;
             
-            var deltaX = e.clientX - dragStartX;
-            var deltaY = e.clientY - dragStartY;
+            var rect = canvas.getBoundingClientRect();
+            var ratio = rect.width ? canvas.width / rect.width : 1;
+            var deltaX = (e.clientX - dragStartX) * ratio;
+            var deltaY = (e.clientY - dragStartY) * ratio;
             
             imageState.offsetX = dragStartOffsetX + deltaX;
             imageState.offsetY = dragStartOffsetY + deltaY;
@@ -11302,8 +13732,10 @@
         document.addEventListener('touchmove', function (e) {
             if (!isDragging || e.touches.length !== 1) return;
             
-            var deltaX = e.touches[0].clientX - dragStartX;
-            var deltaY = e.touches[0].clientY - dragStartY;
+            var rect = canvas.getBoundingClientRect();
+            var ratio = rect.width ? canvas.width / rect.width : 1;
+            var deltaX = (e.touches[0].clientX - dragStartX) * ratio;
+            var deltaY = (e.touches[0].clientY - dragStartY) * ratio;
             
             imageState.offsetX = dragStartOffsetX + deltaX;
             imageState.offsetY = dragStartOffsetY + deltaY;
@@ -12534,6 +14966,11 @@
         if (form && form.hasAttribute && form.hasAttribute('data-comment-admin')) {
             event.preventDefault();
             submitAdminComment(form);
+            return;
+        }
+        if (form && form.hasAttribute && form.hasAttribute('data-resident-description')) {
+            event.preventDefault();
+            submitResidentDescription(form);
             return;
         }
         if (form && form.id === 'guest-submit-form') {

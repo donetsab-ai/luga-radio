@@ -8,6 +8,7 @@ header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
 require_once dirname(__FILE__) . '/inc/seo.php';
+require_once dirname(__FILE__) . '/inc/resident_dj.php';
 
 define('LRC_MAX_LENGTH', 300);
 define('LRC_MAX_PER_TRACK', 500);
@@ -163,11 +164,32 @@ function lrc_track_names()
     return $map;
 }
 
+// Admins (level 1) moderate every comment; Resident DJs (level 2) only comments on their mixshow episodes.
+function lrc_moderation_level($root, $user)
+{
+    $level = rd_user_level($user, $root);
+    return ($level === 1 || $level === 2) ? $level : 0;
+}
+
+function lrc_allowed_hashes($root, $user)
+{
+    $hashes = array();
+    foreach (rd_user_show_episodes($user, $root) as $episode) {
+        $hashes[$episode['hash']] = true;
+    }
+    return $hashes;
+}
+
 function lrc_admin($method, $root, $user)
 {
-    if (!lrc_is_admin($root, $user)) {
-        lrc_respond($user === '' ? 401 : 403, array('error' => 'admin_required'));
+    if ($user === '') {
+        lrc_respond(401, array('error' => 'authentication_required'));
     }
+    $level = lrc_moderation_level($root, $user);
+    if ($level < 1) {
+        lrc_respond(403, array('error' => 'admin_required'));
+    }
+    $allowed = $level === 1 ? null : lrc_allowed_hashes($root, $user);
     if ($method === 'GET') {
         $names = lrc_track_names();
         $out = array();
@@ -177,6 +199,9 @@ function lrc_admin($method, $root, $user)
         }
         foreach ($files as $path) {
             if (!preg_match('/track_comments_([a-f0-9]{32})\.txt$/', $path, $m)) {
+                continue;
+            }
+            if ($allowed !== null && !isset($allowed[$m[1]])) {
                 continue;
             }
             $text = file_get_contents($path);
@@ -201,6 +226,9 @@ function lrc_admin($method, $root, $user)
     $action = is_array($body) && isset($body['action']) ? $body['action'] : '';
     if (!preg_match('/^[a-f0-9]{32}$/', $hash) || $id === '' || ($action !== 'admin_delete' && $action !== 'admin_edit')) {
         lrc_respond(400, array('error' => 'bad_request'));
+    }
+    if ($allowed !== null && !isset($allowed[$hash])) {
+        lrc_respond(403, array('error' => 'forbidden_track'));
     }
     $path = $root . 'track_comments_' . $hash . '.txt';
     if (!is_file($path)) {

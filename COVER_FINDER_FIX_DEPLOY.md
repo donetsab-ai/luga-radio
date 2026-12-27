@@ -55,12 +55,11 @@ errno 35: gnutls_handshake() failed: A TLS fatal alert has been received
 
 Сервер: PHP 5.3.29, поэтому синтаксис кода держим в рамках 5.3.
 
-**Куда:** FTP-корень аккаунта `radio` — это каталог проверочной версии, он же
-`https://www.lradio.in/new/`. Прод — на уровень выше (`/home/h48161/data/www/lradio.in`),
-поэтому FTP-корень прод НЕ перезаписывает. После проверки файлы переносятся на прод
-вручную через панель.
+**Куда:** FTP-корень аккаунта `radio` — это прод-docroot сайта
+(`/home/h48161/data/www/lradio.in`, он же `https://lradio.in/`). Файлы заливаются сразу
+в корень. Папка `/new/` — старая копия для проверки.
 
-Загрузить в корень `/new` (заменить существующие):
+Загрузить в корень `/` (заменить существующие):
 
 - `inc/cover_auto_finder.php`
 - `admin_tools.php`
@@ -71,15 +70,14 @@ errno 35: gnutls_handshake() failed: A TLS fatal alert has been received
 
 Затем:
 
-1. Запустить поиск в админке на `/new` (Audio Base → Auto-find covers).
+1. Запустить поиск в админке на сайте (Audio Base → Auto-find covers).
 2. Проверить статистику — «Covers found» растёт, «Missing covers» падает.
 3. Убедиться, что обложки видны (`/img/covers/...jpg` открывается).
 4. При сбоях смотреть лог: `https://www.lradio.in/admin_cover_finder_logs_view.php`
    (в строках есть `errno` и текст ошибки cURL).
 
-Важно: код берёт пути от `DOCUMENT_ROOT`, поэтому даже при работе из `/new` обложки и
-индекс пишутся в прод (`/img/covers`, `/data/track_covers.txt`). Это удобно для проверки,
-но тестовый прогон сразу меняет боевые данные (только добавлением обложек).
+Важно: код берёт пути от `DOCUMENT_ROOT`, поэтому обложки и индекс пишутся в
+`/img/covers` и `/data/track_covers.txt` рабочего сайта.
 
 ## Если и после фикса 0
 
@@ -93,7 +91,6 @@ errno 35: gnutls_handshake() failed: A TLS fatal alert has been received
 
 ## Важно про доступы
 
-`.vscode/sftp.json` (`h85.hvosting.ua`, `radio`) указывает на **устаревшую копию дерева**:
-там нет `img/` и `inc/cover_auto_finder.php`, а залитые файлы по HTTP дают 404.
-Docroot сайта — другой каталог (`/home/h48161/data/www/lradio.in`), содержимое совпадает
-с локальной папкой `SET`. Пока FTP не поправлен, правки, залитые по FTP, на сайт не попадают.
+`.vscode/sftp.json` (`h85.hvosting.ua`, `radio`, `remotePath: "/"`) указывает на docroot
+сайта (`/home/h48161/data/www/lradio.in`): залитые по FTP файлы сразу попадают в прод
+`https://lradio.in/`.

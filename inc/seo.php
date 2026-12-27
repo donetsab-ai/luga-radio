@@ -392,7 +392,7 @@ function lr_find_show($author, $title)
     return count($byAuthor) ? $byAuthor[0] : false;
 }
 
-function lr_find_track($value)
+function lr_find_track($value, $allowFiles = false)
 {
     $needle = lr_lower(preg_replace('/\.mp3$/i', '', trim($value)));
     if ($needle === '') {
@@ -487,6 +487,96 @@ function lr_find_track($value)
         }
     }
     
+    if ($allowFiles) {
+        $fileTrack = lr_find_track_file($value);
+        if ($fileTrack !== false) {
+            return $fileTrack;
+        }
+    }
+
+    return false;
+}
+
+// Audio folders that may hold tracks which are played on air but not yet listed in base.txt.
+function lr_audio_base_dirs()
+{
+    $dirs = array();
+    foreach (lr_data_dirs() as $dataDir) {
+        $root = rtrim(str_replace('\\', '/', $dataDir), '/');
+        if (substr($root, -5) === '/data') {
+            $root = substr($root, 0, -5);
+        }
+        $dirs[] = $root . '/mp3_lradio/main/base';
+    }
+    return array_values(array_unique($dirs));
+}
+
+// Punctuation/case-insensitive key so stream metadata ("Don_t") matches file names ("Don't").
+function lr_track_match_key($value)
+{
+    $value = preg_replace('/\.mp3$/i', '', trim((string)$value));
+    if (function_exists('html_entity_decode')) {
+        $value = html_entity_decode($value, ENT_QUOTES, 'UTF-8');
+    }
+    $value = lr_lower($value);
+    $normalized = preg_replace('/[^\p{L}\p{N}]+/u', '', $value);
+    if ($normalized === null) {
+        $normalized = preg_replace('/[^a-z0-9]+/', '', $value);
+    }
+    return $normalized;
+}
+
+// Finds a track by its actual mp3 file in mp3_lradio/main/base/<genre>/ when the catalogue
+// (base.txt) is outdated - the stream can play files that were added without "Update Base".
+function lr_find_track_file($value)
+{
+    $needle = lr_track_match_key($value);
+    if ($needle === '') {
+        return false;
+    }
+    foreach (lr_audio_base_dirs() as $baseDir) {
+        if (!is_dir($baseDir) || !is_readable($baseDir)) {
+            continue;
+        }
+        $folders = @scandir($baseDir);
+        if (!is_array($folders)) {
+            continue;
+        }
+        foreach ($folders as $folder) {
+            if ($folder === '.' || $folder === '..' || strcasecmp($folder, 'Waves') === 0) {
+                continue;
+            }
+            $folderDir = $baseDir . '/' . $folder;
+            if (!is_dir($folderDir) || is_link($folderDir)) {
+                continue;
+            }
+            $files = @scandir($folderDir);
+            if (!is_array($files)) {
+                continue;
+            }
+            foreach ($files as $file) {
+                if (!preg_match('/\.mp3$/i', $file)) {
+                    continue;
+                }
+                $title = preg_replace('/\.mp3$/i', '', $file);
+                $fileKey = lr_track_match_key($title);
+                $matched = ($fileKey === $needle);
+                if (!$matched) {
+                    $stripped = trim(preg_replace('/[\(\[]\s*[^\)\]]*[\)\]]/', ' ', $title));
+                    $matched = ($stripped !== '' && lr_track_match_key($stripped) === $needle);
+                }
+                if ($matched) {
+                    return array(
+                        'name' => $file,
+                        'title' => $title,
+                        'style' => $folder,
+                        'likes' => 0,
+                        'catalogue' => true
+                    );
+                }
+            }
+        }
+    }
     return false;
 }
 
@@ -639,12 +729,39 @@ function lr_cover_exists($name)
     return false;
 }
 
+// Cache-busting token for show logos (img/shows/<author>.jpg). Bumped by admin_tools.php
+// on every logo upload so updated logos show up immediately instead of browser cache.
+function lr_show_logo_version()
+{
+    $files = array();
+    if (!empty($_SERVER['DOCUMENT_ROOT'])) {
+        $files[] = rtrim($_SERVER['DOCUMENT_ROOT'], '/\\') . '/data/show_logo_version.txt';
+    }
+    $files[] = dirname(dirname(__FILE__)) . '/data/show_logo_version.txt';
+    foreach ($files as $file) {
+        if (!is_file($file) || !is_readable($file)) {
+            continue;
+        }
+        $value = trim((string) @file_get_contents($file));
+        if ($value !== '' && preg_match('/^[A-Za-z0-9_-]{1,32}$/', $value)) {
+            return $value;
+        }
+    }
+    return '';
+}
+
+function lr_show_logo_query()
+{
+    $version = lr_show_logo_version();
+    return $version === '' ? '' : '?v=' . rawurlencode($version);
+}
+
 // Existing show artwork, otherwise the station logo.
 function lr_cover_url($names)
 {
     foreach ((array)$names as $name) {
         if (lr_cover_exists($name)) {
-            return LR_BASE_URL . '/img/shows/' . rawurlencode($name) . '.jpg';
+            return LR_BASE_URL . '/img/shows/' . rawurlencode($name) . '.jpg' . lr_show_logo_query();
         }
     }
     return lr_logo_url();
@@ -877,7 +994,7 @@ function lr_build_seo($page, $showAuthor, $showTitle, $mixParam, $trackParam)
             $seo['redirect'] = lr_episode_url($asEpisode);
             return $seo;
         }
-        $track = ($trackParam !== '') ? lr_find_track($trackParam) : false;
+        $track = ($trackParam !== '') ? lr_find_track($trackParam, true) : false;
         $seo['robots'] = $noindex;
         if (!$track) {
             $seo['status'] = 404;

@@ -621,12 +621,11 @@ MediaSession, обработка обрыва (retry + «live edge»), выбо�
    отфильтрованное, потеряет лайки.
 2. **Кодировка.** Любые правки PHP-файлов — только UTF-8 без BOM. PowerShell `Get-Content`
    без `-Encoding utf8` портит `—`, `·`, `©` (получаются `â€”`, `Â·`).
-3. **Base URL.** Сайт живёт в `/new/`, но часть данных и legacy-скриптов — в корне домена:
-   `legacyUrl()` = `/`, `rootUrl()` = `/new/`. В корне также **вход**
-   (`/api/api.php?r=auth/login`, `?r=ping`), **плейлисты** и **поиск каталога**
-   (`/api/api.php?r=playlists…`, `catalog/search`), чат (`add_message.php`, `mesage.db`) и
-   «сейчас в эфире» (`mp3/main/base_sh1.php?val=900`). В приложении зафиксируйте оба базовых
-   URL (или конфиг), иначе эти вызовы не найдутся.
+3. **Base URL.** Прод-сайт живёт в корне домена (`https://lradio.in/`), поэтому `rootUrl()`
+   и `legacyUrl()` = `/`. В корне также **вход** (`/api/api.php?r=auth/login`, `?r=ping`),
+   **плейлисты** и **поиск каталога** (`/api/api.php?r=playlists…`, `catalog/search`),
+   чат (`add_message.php`, `mesage.db`) и «сейчас в эфире» (`mp3/main/base_sh1.php?val=900`).
+   Копия для проверки — `/new/` (не прод). В приложении зафиксируйте базовый URL или конфиг.
 4. **Токен.** Только `Authorization: Bearer <token>`, без cookies. `401`
    (`authentication_required`/`invalid_token`/`token_expired`) — повод разлогинить и показать вход.
 5. **Время расписания.** «ON AIR» и ротация считаются в `Europe/Nicosia`; отображение —
@@ -682,7 +681,8 @@ MediaSession, обработка обрыва (retry + «live edge»), выбо�
 - В `index.php` у `assets/css/site.css` и `assets/js/app.js` (и `player.js`) стоит
   `?v=<дата-метка>` — при обновлении файлов **обязательно поднимать версию**, иначе браузер
   отдаст кэш. В Android-клиенте аналог — версия приложения/кеш-контроль (OkHttp cache).
-- PHP-файлы выкладывать в `/new/` (кроме legacy: `track_like.php` — в **корень домена**).
+- PHP-файлы выкладывать сразу в **корень домена** (`https://lradio.in/`; FTP-корень аккаунта
+  `radio` = docroot `/home/h48161/data/www/lradio.in`). Папка `/new/` — старая копия.
 - После выкладки: проверить `sitemap.php`, `robots.txt`, `weather_api.php?debug=1`,
   `geo_sampler.php` (вручную), затем сценарии §13.
 - Данные (`data/`) должны быть доступны на запись PHP; `data/.htaccess` закрывает служебные

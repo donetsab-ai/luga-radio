@@ -251,7 +251,8 @@ if ($username === '') {
     stats_respond(401, array('ok' => false, 'error' => 'invalid_session'));
 }
 
-$isAdmin = false;
+// Admins (1) and Resident DJs (2) may view listener statistics.
+$userLevel = 0;
 $userLines = file($usersFile, FILE_IGNORE_NEW_LINES);
 if (is_array($userLines)) {
     foreach ($userLines as $userLine) {
@@ -260,11 +261,11 @@ if (is_array($userLines)) {
         if (count($fields) < 3 || $name !== $username) {
             continue;
         }
-        $isAdmin = ((int)trim($fields[2]) === 1);
+        $userLevel = (int)trim($fields[2]);
         break;
     }
 }
-if (!$isAdmin) {
+if ($userLevel !== 1 && $userLevel !== 2) {
     stats_respond(403, array('ok' => false, 'error' => 'admin_required'));
 }
 

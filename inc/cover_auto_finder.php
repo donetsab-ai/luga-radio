@@ -614,6 +614,64 @@ class CoverAutoFinder
         return $tracks;
     }
 
+    // Active catalogue tracks that still have no stored cover (name + genre).
+    public function missingCovers($dataDirectory)
+    {
+        $existing = tc_list();
+        $missing = array();
+        foreach (array('base.txt' => 0, 'top40.txt' => 1) as $file => $column) {
+            $filepath = $dataDirectory . '/' . $file;
+            if (!is_readable($filepath)) {
+                continue;
+            }
+            foreach (file($filepath, FILE_IGNORE_NEW_LINES) as $line) {
+                $fields = explode('|', $line);
+                if (!isset($fields[$column])) {
+                    continue;
+                }
+                if ($file === 'base.txt' && isset($fields[4]) && trim($fields[4]) === 'inactive') {
+                    continue;
+                }
+                $trackName = trim(preg_replace('/^\xEF\xBB\xBF/', '', $fields[$column]));
+                if ($trackName === '' || !preg_match('/\.mp3$/i', $trackName)) {
+                    continue;
+                }
+                $key = tc_key($trackName);
+                if ($key === '' || isset($missing[$key]) || isset($existing[$key])) {
+                    continue;
+                }
+                $missing[$key] = array(
+                    'name' => $trackName,
+                    'genre' => isset($fields[3]) ? trim($fields[3]) : ''
+                );
+            }
+        }
+        $list = array_values($missing);
+        usort($list, function ($a, $b) {
+            return strcasecmp($a['name'], $b['name']);
+        });
+        return $list;
+    }
+
+    // Finds and stores a cover for one catalogue track (manual per-track request).
+    public function findOne($dataDirectory, $trackName)
+    {
+        $trackName = trim(preg_replace('/^\xEF\xBB\xBF/', '', (string)$trackName));
+        if ($trackName === '') {
+            return false;
+        }
+        $tracks = $this->catalogTracks($dataDirectory);
+        $key = tc_key($trackName);
+        if ($key === '' || !isset($tracks[$key])) {
+            return false;
+        }
+        $existing = tc_list();
+        if (isset($existing[$key])) {
+            return true;
+        }
+        return $this->findCover($tracks[$key]);
+    }
+
     // Find covers for missing tracks (batch operation).
     // $after is the key of the last track processed in the previous batch, so the cursor
     // stays correct even when covers were added and therefore left the "missing" list.
@@ -713,17 +771,24 @@ class CoverAutoFinder
         $tracks = $this->catalogTracks($dataDirectory);
         $totalTracks = count($tracks);
         $missing = 0;
+        $activeCovers = 0;
         foreach ($tracks as $key => $name) {
             if (!isset($existing[$key])) {
                 $missing++;
+            } else {
+                $activeCovers++;
             }
         }
+        // Stored covers that do not match an active track (inactive/removed tracks, unindexed files).
+        $unusedCovers = max(0, count($existing) - $activeCovers);
 
         return array(
             'total_tracks' => $totalTracks,
             'covers_found' => count($existing),
+            'active_covers' => $activeCovers,
+            'unused_covers' => $unusedCovers,
             'missing' => $missing,
-            'coverage_percent' => $totalTracks > 0 ? round(count($existing) / $totalTracks * 100, 1) : 0
+            'coverage_percent' => $totalTracks > 0 ? round($activeCovers / $totalTracks * 100, 1) : 0
         );
     }
 }

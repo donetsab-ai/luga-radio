@@ -191,7 +191,7 @@ function h($value)
     <link rel="icon" href="assets/img/favicon-16.png" type="image/png" sizes="16x16">
     <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png" sizes="180x180">
     <link rel="manifest" href="site.webmanifest">
-    <link rel="stylesheet" href="assets/css/site.css?v=20261213-mixlikes1">
+    <link rel="stylesheet" href="assets/css/site.css?v=20261226-mixupload1">
     <?php // Applies the current day/night factor before the first paint, so opening the site in
           // the evening starts dark instead of fading in for 30 seconds. ?>
     <script>
@@ -364,7 +364,10 @@ function h($value)
                 <section class="hero-panel" aria-labelledby="now-playing-title">
                     <div class="artwork-frame">
                         <img id="live-artwork" src="assets/img/lugaradio_white.jpg" alt="Current track artwork">
-                        <span id="live-track-category" class="track-category-badge" hidden></span>
+                        <div class="artwork-badges">
+                            <span id="live-track-new" class="chart-new-badge" title="Recently added to the catalogue" hidden>NEW</span>
+                            <span id="live-track-category" class="style-badge" hidden></span>
+                        </div>
                     </div>
                     <div class="hero-details">
                         <p class="eyebrow" id="now-playing-title"><span class="live-dot"></span> ON AIR · CYPRUS</p>
@@ -479,7 +482,7 @@ function h($value)
                 $track = $seo['track'];
                 if ($episode) {
                     $coverName = $episode['artist'];
-                    $coverPath = '/img/shows/' . rawurlencode($coverName) . '.jpg';
+                    $coverPath = '/img/shows/' . rawurlencode($coverName) . '.jpg' . lr_show_logo_query();
                     $detailShow = $seo['show'];
                     $waveformPath = '/mp3_lradio/main/podcast/Waves/' . rawurlencode($episode['title'] . '.png');
                     ?>
@@ -589,7 +592,7 @@ function h($value)
                             'podcasts' => ($mixshow !== '') ? 'Explore available episodes from this LUGA RADIO mixshow.' : 'Listen to exclusive mixes and shows from the LUGA RADIO archive.',
                             'battle' => 'Two tracks. One winner. Which one gets your vote?',
                             'chat' => 'Join the LUGA RADIO community and chat with other listeners.',
-                            'listeners' => 'Private audience analytics for authorized administrators.',
+                            'listeners' => 'Private audience analytics for authorized administrators and Resident DJs.',
                             'orders' => 'Send a request to the LUGA RADIO team.',
                             'account' => 'Your LUGA RADIO account and role-based options.',
                             'about' => 'Dance music, Cyprus and the story of LUGA RADIO.'
@@ -677,12 +680,13 @@ function h($value)
             siteRoot: <?php echo json_encode($siteRoot); ?>,
             baseUrl: <?php echo json_encode(LR_BASE_URL); ?>,
             googleClientId: <?php echo json_encode($googleClientId); ?>,
+            showLogoVersion: <?php echo json_encode(lr_show_logo_version()); ?>,
             pageNames: <?php echo json_encode($pages); ?>
         };
     </script>
     <script src="assets/js/ambient.js?v=20261212-season3"></script>
     <script src="assets/js/player.js?v=20261212-eqfix4"></script>
-    <script src="assets/js/app.js?v=20261213-mixlikes1"></script>
+    <script src="assets/js/app.js?v=20261226-show-5mix1"></script>
 </body>
 </html>
 

@@ -2,7 +2,7 @@
 
 Сайт интернет-радио LUGA RADIO: PHP 5.3 + SPA-фронтенд без сборки, данные — плоские файлы в `data/`.
 
-- Прод: https://lradio.in/new/
+- Прод: https://lradio.in/
 - Потоки: 192 kbps / 128 kbps (HTTPS-прокси `91.200.41.23:8443`)
 
 ## Что внутри
@@ -27,15 +27,16 @@
   паритета и подводные камни для портирования в Android-приложение.
 - По отдельным функциям: `PLAYER_EQUALIZER.md`, `SCHEDULE_TIMEZONE.md`, `LISTENER_GEO.md`,
   `LISTENER_WEATHER.md`, `ADMIN_LIVE_COUNTER.md`, `ADMIN_MAILER.md`, `CHAT_EMOJI_GIF.md`,
-  `MIX_LIKES.md`, `TRACK_BASE.md`, `COVER_FINDER_FIX_DEPLOY.md`, `SEASONAL_NIGHT_MODE.md`.
+  `MIX_LIKES.md`, `TRACK_BASE.md`, `COVER_FINDER_FIX_DEPLOY.md`, `SEASONAL_NIGHT_MODE.md`,
+  `RESIDENT_DJ.md`, `MIXSHOW_UPLOAD.md`.
 
 ## Инструменты
 
 - **`tools/mixshow-sync/`** — программа для вещающего компьютера (SAM Broadcaster на Windows):
-  ежедневно в 18:00 (или по кнопке) забирает свежие миксы с сайта (`W:\mp3_lradio\main\podcast`)
-  в папки дней `C:\SAM\Mixes\01 Monday` … `07 Sunday`, сверяет уже скачанные файлы, чистит
-  старые выпуски и пересобирает плейлисты `C:\SAM\Mixes\Pal\m3u\01monday.m3u…` с реальной
-  длительностью треков. Подробности — `tools/mixshow-sync/README.md`.
+  ежедневно в 18:00 забирает свежие миксы с сайта (`W:\mp3_lradio\main\podcast`) в
+  `C:\SAM\Mixes\<Day>`, чистит старые выпуски и пересобирает плейлисты
+  `C:\SAM\Mixes\Pal\m3u\01monday.m3u…`, есть кнопка принудительного обновления.
+  Подробности — `tools/mixshow-sync/README.md`.
 - **`tools/make-logo-icons.ps1`**, **`tools/make-icons.ps1`** — сборка логотипа и набора иконок сайта.
 
 ## Быстрый старт локально
@@ -88,5 +89,16 @@ powershell -ExecutionPolicy Bypass -File tools\make-logo-icons.ps1
 
 ## Выкладка
 
-Файлы заливаются в `/new/` (кроме `track_like.php` — он заменяет корневой `/track_like.php`).
+Файлы заливаются сразу в **корень сайта** (`/`, docroot `https://lradio.in/`): SFTP-корень
+аккаунта `radio` указывает на `/home/h48161/data/www/lradio.in`, поэтому `remotePath: "/"`
+в `.vscode/sftp.json` пишет прямо в прод. Папка `/new/` — старая копия для проверки.
 При изменении `assets/*` поднимайте `?v=` в `index.php`. Подробности — в `ANDROID_PORT_GUIDE.md`, §14.
+
+**Важно: не синхронизируйте папку `data/` с локальной копией.** В рабочей копии лежат
+устаревшие серверные файлы (`data/base.txt` — снимок каталога, `data/playlists/tokens.txt` —
+старые токены сессий, `data/top40.txt`, `data/refresh_token.txt` и т.п.). Если залить их по FTP,
+сервер потеряет треки из каталога (лечится кнопкой **Update Base** в админке) и все активные
+сессии (пользователей разлогинит). В `.vscode/sftp.json` папка `data/**` уже добавлена в
+`ignore`; при ручной выкладке загружайте только изменённые файлы кода/ассетов.
+Если токены/каталог всё же перезаписаны: зайдите в админку и нажмите **Update Base**
+(добавит отсутствующие mp3 в `base.txt`) и войдите заново.

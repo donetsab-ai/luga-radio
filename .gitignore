@@ -13,6 +13,7 @@ data/mail_images/
 data/geo_*.txt
 data/listeners_15s.txt
 data/mesage.db
+data/current_track.txt
 data/weather_cache.txt
 data/live_counter.txt
 data/*.lock
