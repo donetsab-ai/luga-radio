@@ -11,6 +11,16 @@
   "schedule": {
     "useRotation": true
   },
+  "signatures": {
+    "enabled": true,
+    "ffmpegPath": "ffmpeg",
+    "width": 3840,
+    "height": 600,
+    "supersample": 2,
+    "waveColor": "white",
+    "bgColor": "black",
+    "force": false
+  },
   "days": [
     { "day": 1, "folder": "01 Monday", "m3u": "01monday.m3u" },
     { "day": 2, "folder": "02 Tuesday", "m3u": "02tuesday.m3u" },

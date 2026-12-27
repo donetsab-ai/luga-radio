@@ -78,6 +78,16 @@ function New-DefaultConfig {
         schedule = [ordered]@{
             useRotation = $true
         }
+        signatures = [ordered]@{
+            enabled     = $true
+            ffmpegPath  = 'ffmpeg'
+            width       = 3840
+            height      = 600
+            supersample = 2
+            waveColor   = 'white'
+            bgColor     = 'black'
+            force       = $false
+        }
         days             = (New-DefaultDays)
         keepPerShow      = 1
         keepUnknownFiles = $false
@@ -829,6 +839,167 @@ function Resolve-DayFolder {
 }
 
 # ---------------------------------------------------------------------------------------------
+# Waveform signatures (Waves/<episode>.png) generated with FFmpeg
+# ---------------------------------------------------------------------------------------------
+
+function Get-WavesDirectory {
+    param($Cfg)
+    $podcastDir = [string](Get-ConfigValue $Cfg 'source.podcastDir' '')
+    if ($podcastDir -eq '') { return '' }
+    return [System.IO.Path]::Combine($podcastDir, 'Waves')
+}
+
+function Resolve-FfmpegPath {
+    param($Cfg)
+    $configured = [string](Get-ConfigValue $Cfg 'signatures.ffmpegPath' 'ffmpeg')
+    if ($configured -eq '') { $configured = 'ffmpeg' }
+    if ([System.IO.Path]::IsPathRooted($configured) -and (Test-PathSafe $configured)) {
+        return $configured
+    }
+    $cmd = Get-Command $configured -ErrorAction SilentlyContinue
+    if ($null -ne $cmd) { return $cmd.Source }
+    $candidates = @(
+        (Join-Path $script:AppDir 'ffmpeg.exe'),
+        'C:\ffmpeg\bin\ffmpeg.exe',
+        'C:\Program Files\ffmpeg\bin\ffmpeg.exe',
+        'C:\ProgramData\chocolatey\bin\ffmpeg.exe'
+    )
+    foreach ($candidate in $candidates) {
+        if (Test-PathSafe $candidate) { return $candidate }
+    }
+    return ''
+}
+
+# Renders the waveform picture with FFmpeg (same look as generate_waves_podcast_hi.py):
+# mono -> showwavespic (supersampled) -> scale to width x height (lanczos) -> rgba -> pad on black.
+function New-WaveSignature {
+    param($Cfg, $Episode, [string]$OutputPath, [string]$Ffmpeg)
+    $width = [int](Get-ConfigValue $Cfg 'signatures.width' 3840)
+    $height = [int](Get-ConfigValue $Cfg 'signatures.height' 600)
+    $supersample = [int](Get-ConfigValue $Cfg 'signatures.supersample' 2)
+    if ($width -lt 64) { $width = 3840 }
+    if ($height -lt 64) { $height = 600 }
+    if ($supersample -lt 1) { $supersample = 1 }
+    $renderWidth = $width * $supersample
+    $renderHeight = $height * $supersample
+    $waveColor = [string](Get-ConfigValue $Cfg 'signatures.waveColor' 'white')
+    $bgColor = [string](Get-ConfigValue $Cfg 'signatures.bgColor' 'black')
+    $filter = ('aformat=channel_layouts=mono,showwavespic=s={0}x{1}:colors={2},scale={3}:{4}:flags=lanczos,format=rgba,pad={3}:{4}:(ow-iw)/2:(oh-ih)/2:color={5}' -f `
+        $renderWidth, $renderHeight, $waveColor, $width, $height, $bgColor)
+
+    $dir = Split-Path -Parent $OutputPath
+    if ($dir -and -not (Test-PathSafe $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    $temp = $OutputPath + '.part.png'
+    if (Test-PathSafe $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+
+    $arguments = @('-y', '-hide_banner', '-loglevel', 'error', '-i', [string]$Episode.SourcePath, '-filter_complex', $filter, '-frames:v', '1', $temp)
+    $output = ''
+    $exitCode = -1
+    try {
+        $previousEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $output = (& $Ffmpeg @arguments 2>&1 | Out-String).Trim()
+        $exitCode = $LASTEXITCODE
+        $ErrorActionPreference = $previousEap
+    } catch {
+        $exitCode = -1
+        $output = $_.Exception.Message
+    }
+    if ($exitCode -eq 0 -and (Test-PathSafe $temp)) {
+        try {
+            $info = Get-Item -LiteralPath $temp
+            if ($info.Length -gt 0) {
+                if (Test-PathSafe $OutputPath) { Remove-Item -LiteralPath $OutputPath -Force }
+                Move-Item -LiteralPath $temp -Destination $OutputPath -Force
+                return @{ Ok = $true; Error = '' }
+            }
+        } catch {
+            if (Test-PathSafe $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+            return @{ Ok = $false; Error = $_.Exception.Message }
+        }
+    }
+    if (Test-PathSafe $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+    if ($output -eq '') { $output = 'ffmpeg завершился с кодом ' + $exitCode }
+    return @{ Ok = $false; Error = $output }
+}
+
+# Checks that every episode planned for the air has its waveform PNG on the site
+# (mp3_lradio/main/podcast/Waves/<episode>.png); missing signatures are generated and saved there.
+function Update-EpisodeSignatures {
+    param($Cfg, $Plan, [switch]$DryRun)
+
+    $result = [pscustomobject]@{
+        Checked  = 0
+        Existing = 0
+        Created  = 0
+        Errors   = 0
+        Skipped  = 0
+    }
+    $enabled = [bool](Get-ConfigValue $Cfg 'signatures.enabled' $true)
+    if (-not $enabled) { return $result }
+
+    $wavesDir = Get-WavesDirectory $Cfg
+    if ($wavesDir -eq '') {
+        Write-Log 'Сигнатуры: не задана папка миксов на сайте (source.podcastDir) — проверка пропущена.' 'WARN'
+        return $result
+    }
+
+    $seen = @{}
+    $episodesToCheck = New-Object System.Collections.ArrayList
+    foreach ($dayPlan in $Plan.Days) {
+        foreach ($showPlan in $dayPlan.Shows) {
+            foreach ($episode in $showPlan.Keep) {
+                $key = ([string]$episode.Name).ToLowerInvariant()
+                if ($seen.ContainsKey($key)) { continue }
+                $seen[$key] = $true
+                [void]$episodesToCheck.Add($episode)
+            }
+        }
+    }
+    if ($episodesToCheck.Count -eq 0) { return $result }
+
+    $force = [bool](Get-ConfigValue $Cfg 'signatures.force' $false)
+    $ffmpeg = ''
+    $ffmpegResolved = $false
+    foreach ($episode in $episodesToCheck) {
+        if ($script:Control.CancelRequested) { break }
+        $result.Checked++
+        $sigPath = [System.IO.Path]::Combine($wavesDir, ([string]$episode.Title + '.png'))
+        if ((Test-PathSafe $sigPath) -and -not $force) {
+            $result.Existing++
+            continue
+        }
+        if ($DryRun) {
+            $result.Skipped++
+            Write-Log ('Сигнатура нужна (предпросмотр): mp3_lradio/main/podcast/Waves/' + $episode.Title + '.png')
+            continue
+        }
+        if (-not $ffmpegResolved) {
+            $ffmpeg = Resolve-FfmpegPath $Cfg
+            $ffmpegResolved = $true
+            if ($ffmpeg -eq '') {
+                Write-Log 'Сигнатуры: FFmpeg не найден (signatures.ffmpegPath) — сигнатуры не создаются.' 'WARN'
+                $result.Errors++
+                break
+            }
+        }
+        Send-Progress 'stage' ('Генерация сигнатуры: ' + $episode.Title)
+        Write-Log ('Сигнатура для {0}: создаётся (FFmpeg)...' -f $episode.Name)
+        $gen = New-WaveSignature -Cfg $Cfg -Episode $episode -OutputPath $sigPath -Ffmpeg $ffmpeg
+        if ($gen.Ok) {
+            $result.Created++
+            Write-Log ('Сигнатура для {0}: создана и загружена на сайт (Waves/{1}.png)' -f $episode.Name, $episode.Title)
+        } else {
+            $result.Errors++
+            Write-Log ('Сигнатура для {0}: ошибка — {1}' -f $episode.Name, $gen.Error) 'ERROR'
+        }
+    }
+    return $result
+}
+
+# ---------------------------------------------------------------------------------------------
 # Main sync pass
 # ---------------------------------------------------------------------------------------------
 
@@ -925,6 +1096,8 @@ function Invoke-MixSync {
         Removed   = 0
         Unchanged = 0
         Playlists = 0
+        Signatures = 0
+        SignatureErrors = 0
         Errors    = 0
         Cancelled = $false
         Summary   = ''
@@ -959,6 +1132,16 @@ function Invoke-MixSync {
     $plan = Get-SyncPlan $Cfg $shows $uniqueShows $episodes
     Write-Log ('Сверка с ПК: уже есть {0} файл(ов) — не копируются; нужно забрать с сервера {1} ({2:N1} МБ)' -f `
         $plan.ExistingCount, $plan.CopyCount, ($plan.CopyBytes / 1MB))
+
+    # Signatures (Waves): every episode planned for the air must have its waveform PNG on the site.
+    Send-Progress 'stage' 'Проверка сигнатур (Waves) для миксов эфира...'
+    $signatures = Update-EpisodeSignatures -Cfg $Cfg -Plan $plan -DryRun:$DryRun
+    $report.Signatures = $signatures.Created
+    $report.SignatureErrors = $signatures.Errors
+    if ($signatures.Checked -gt 0) {
+        Write-Log ('Сигнатуры (Waves): проверено {0}, уже есть {1}, создано {2}, ошибок {3}' -f `
+            $signatures.Checked, $signatures.Existing, $signatures.Created, $signatures.Errors)
+    }
 
     $script:Control.FileCount = $plan.CopyCount
     $script:Control.FileIndex = 0
@@ -1084,8 +1267,8 @@ function Invoke-MixSync {
     $mode = ''
     if ($DryRun) { $mode = ' (предпросмотр)' }
     if ($cancelled) { $mode += ' — ОТМЕНЕНО пользователем' }
-    $report.Summary = ('Скачано с сервера: {0}, уже было на ПК: {1}, удалено старых: {2}, плейлистов обновлено: {3}, ошибок: {4}{5}' -f `
-        $report.Copied, $report.Unchanged, $report.Removed, $report.Playlists, $report.Errors, $mode)
+    $report.Summary = ('Скачано с сервера: {0}, уже было на ПК: {1}, удалено старых: {2}, плейлистов обновлено: {3}, сигнатур создано: {4}, ошибок: {5}{6}' -f `
+        $report.Copied, $report.Unchanged, $report.Removed, $report.Playlists, $report.Signatures, $report.Errors, $mode)
     Send-Progress 'stage' $report.Summary
     Write-Log $report.Summary
     return $report
