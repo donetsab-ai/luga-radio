@@ -4643,6 +4643,22 @@
         fillShowLikes(target);
     }
 
+    // Mixes are listed from the newest to the oldest: by activation date, then by file name
+    // (the episode number is part of the name, so "Show 128" comes before "Show 123").
+    function compareEpisodesNewestFirst(a, b) {
+        var dateA = parseInt(a && a.date, 10) || 0;
+        var dateB = parseInt(b && b.date, 10) || 0;
+        if (dateA !== dateB) {
+            return dateB - dateA;
+        }
+        var nameA = String((a && a.name) || '');
+        var nameB = String((b && b.name) || '');
+        if (nameA.toLowerCase() === nameB.toLowerCase()) {
+            return 0;
+        }
+        return nameA.toLowerCase() < nameB.toLowerCase() ? 1 : -1;
+    }
+
     function loadPodcasts() {
         if (podcastCache) {
             return callbackWithData(podcastCache);
@@ -4676,7 +4692,9 @@
                         episodes.push(episodeRecord);
                     }
                 }
-                episodes.sort(function (a, b) { return b.date - a.date; });
+                // Newest mixes first (bigger episode number first when the dates are equal).
+                episodes.sort(compareEpisodesNewestFirst);
+                allEpisodes.sort(compareEpisodesNewestFirst);
                 // Removed episodes stay in the catalogue so their likes still count towards a show total.
                 episodes.all = allEpisodes;
                 podcastCache = episodes;
@@ -4883,6 +4901,8 @@
                 var showEpisodes = (episodes.all || episodes).filter(matchesShow);
                 // Mixes without a file stay in the archive: they are not listed but their likes still count.
                 var matchingEpisodes = showEpisodes.filter(function (episode) { return !episode.removed; });
+                // Available episodes: newest mix first, the oldest one at the bottom.
+                matchingEpisodes.sort(compareEpisodesNewestFirst);
                 var totalLikes = showEpisodes.reduce(function (sum, episode) {
                     return sum + episode.likes;
                 }, 0);
