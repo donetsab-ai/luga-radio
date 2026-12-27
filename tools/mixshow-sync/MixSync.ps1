@@ -51,6 +51,9 @@ $script:Control = [pscustomobject]@{
 # Cache of genre folders on the site (mp3_lradio/main/base/<genre>): "re" -> the real folder name.
 $script:SiteGenreCache = @{}
 
+# Cache of the site data files read during one pass (see Read-SiteTextFile).
+$script:SiteTextCache = @{}
+
 # ---------------------------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------------------------
@@ -246,26 +249,33 @@ function Test-PathSafe {
 }
 
 # Reads one of the site data files: mapped drive first (W:\data\<name>), HTTP as a fallback.
+# Each file is read at most once per pass (the cache is cleared in Invoke-SyncSafe): the mix
+# and track parts both use data/signatures.txt, and W: (FTP) is slow.
 function Read-SiteTextFile {
     param($Cfg, [string]$Name)
+    if ($script:SiteTextCache.ContainsKey($Name)) { return $script:SiteTextCache[$Name] }
+    $result = $null
     $dataDir = [string](Get-ConfigValue $Cfg 'source.dataDir' '')
     if ($dataDir -ne '') {
         $path = [System.IO.Path]::Combine($dataDir, $Name)
         try {
             if (Test-PathSafe $path) {
-                return [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+                $result = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
             }
         } catch { }
     }
-    $base = [string](Get-ConfigValue $Cfg 'source.siteBaseUrl' '')
-    if ($base -ne '') {
-        $text = Get-RemoteText ($base.TrimEnd('/') + '/data/' + $Name)
-        if ($null -ne $text) {
-            Write-Log ("{0} прочитан с сайта: {1}" -f $Name, $base) 'WARN'
-            return $text
+    if ($null -eq $result) {
+        $base = [string](Get-ConfigValue $Cfg 'source.siteBaseUrl' '')
+        if ($base -ne '') {
+            $text = Get-RemoteText ($base.TrimEnd('/') + '/data/' + $Name)
+            if ($null -ne $text) {
+                Write-Log ("{0} прочитан с сайта: {1}" -f $Name, $base) 'WARN'
+                $result = $text
+            }
         }
     }
-    return $null
+    $script:SiteTextCache[$Name] = $result
+    return $result
 }
 
 # Air Schedule rows: day|time|title|author|w1|w2|w3|w4|description (day 1 = Monday, weeks 0/1).
@@ -802,19 +812,26 @@ function Remove-OldEpisodes {
     return $removed
 }
 
+# Writes the m3u playlist. With -OnlyIfChanged the file is rewritten only when its content
+# really differs (same tracks, order and durations), so idle runs do not touch the playlists.
+# Returns: 'written' | 'same' | 'dry-run'.
 function Write-M3uFile {
-    param([string]$Path, $Lines, [string]$Encoding, [switch]$DryRun)
+    param([string]$Path, $Lines, [string]$Encoding, [switch]$OnlyIfChanged, [switch]$DryRun)
     $text = ($Lines -join "`r`n") + "`r`n"
-    if ($DryRun) { return }
+    if ($DryRun) { return 'dry-run' }
+    $encodingObject = New-Object System.Text.UTF8Encoding($false)
+    if ($Encoding -eq 'ansi') { $encodingObject = [System.Text.Encoding]::Default }
+    if ($OnlyIfChanged -and (Test-PathSafe $Path)) {
+        try {
+            if ([System.IO.File]::ReadAllText($Path, $encodingObject) -eq $text) { return 'same' }
+        } catch { }
+    }
     $dir = Split-Path -Parent $Path
     if ($dir -and -not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
-    if ($Encoding -eq 'ansi') {
-        [System.IO.File]::WriteAllText($Path, $text, [System.Text.Encoding]::Default)
-    } else {
-        [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($false)))
-    }
+    [System.IO.File]::WriteAllText($Path, $text, $encodingObject)
+    return 'written'
 }
 
 # Day folder on the broadcasting PC. Uses the configured name ("01 Monday"), but also finds an
@@ -970,15 +987,44 @@ function Update-EpisodeSignatures {
     }
     if ($episodesToCheck.Count -eq 0) { return $result }
 
+    # data/signatures.txt lists the existing waveform PNGs: one small file read instead of a
+    # server check (W: is slow) for every episode.
+    $sigText = Read-SiteTextFile $Cfg 'signatures.txt'
+    $sigAvailable = @{}
+    if ($null -ne $sigText) {
+        foreach ($rawLine in ($sigText -split "`r?`n")) {
+            $line = $rawLine.TrimStart([char]0xFEFF)
+            if ($line.Trim() -eq '' -or $line.StartsWith('#')) { continue }
+            $f = $line.Split('|')
+            if ($f.Length -lt 4) { continue }
+            if ($f[0].Trim() -ne 'ok' -or $f[1].Trim() -ne 'podcast') { continue }
+            $key = ([string]$f[3]).Trim().ToLowerInvariant()
+            if ($key -ne '') { $sigAvailable[$key] = $true }
+        }
+        Write-Log ('Сигнатуры: в базе сайта {0} сигнатур(ы) для миксов' -f $sigAvailable.Count)
+    } else {
+        Write-Log 'Сигнатуры: data/signatures.txt недоступен — проверка файлов Waves на сервере.' 'WARN'
+    }
+
     $force = [bool](Get-ConfigValue $Cfg 'signatures.force' $false)
     $ffmpeg = ''
     $ffmpegResolved = $false
     foreach ($episode in $episodesToCheck) {
         if ($script:Control.CancelRequested) { break }
         $result.Checked++
-        $sigPath = [System.IO.Path]::Combine($wavesDir, ([string]$episode.Title + '.png'))
-        if ((Test-PathSafe $sigPath) -and -not $force) {
+        $sigTitle = [string]$episode.Title
+        $sigPath = [System.IO.Path]::Combine($wavesDir, ($sigTitle + '.png'))
+        $sigKey = $sigTitle.ToLowerInvariant()
+        $sigKnown = $sigAvailable.ContainsKey($sigKey)
+        if (-not $sigKnown -and $null -eq $sigText) { $sigKnown = Test-PathSafe $sigPath }
+        if ($sigKnown -and -not $force) {
             $result.Existing++
+            continue
+        }
+        # Not in the database: the PNG may have just been uploaded (the database refreshes every 5 min).
+        if (-not $force -and (Test-PathSafe $sigPath)) {
+            $result.Existing++
+            $sigAvailable[$sigKey] = $true
             continue
         }
         if ($DryRun) {
@@ -1000,6 +1046,7 @@ function Update-EpisodeSignatures {
         $gen = New-WaveSignature -Cfg $Cfg -Episode $episode -OutputPath $sigPath -Ffmpeg $ffmpeg
         if ($gen.Ok) {
             $result.Created++
+            $sigAvailable[$sigKey] = $true
             Write-Log ('Сигнатура для {0}: создана и загружена на сайт (Waves/{1}.png)' -f $episode.Name, $episode.Title)
         } else {
             $result.Errors++
@@ -1609,6 +1656,7 @@ function Invoke-MixSync {
         Removed   = 0
         Unchanged = 0
         Playlists = 0
+        PlaylistsUnchanged = 0
         Signatures = 0
         SignatureErrors = 0
         Errors    = 0
@@ -1765,9 +1813,14 @@ function Invoke-MixSync {
         if ($m3uDir -ne '' -and [string]$dayCfg.m3u -ne '') {
             $m3uPath = Join-Path $m3uDir $dayCfg.m3u
             try {
-                Write-M3uFile -Path $m3uPath -Lines $playlist -Encoding $m3uEncoding -DryRun:$DryRun
-                $report.Playlists++
-                Write-Log ('Плейлист обновлён: {0} (позиций {1}, общее время {2})' -f $m3uPath, [int](($playlist.Count - 1) / 2), (Format-Mp3Time $playlistSeconds))
+                $m3uState = Write-M3uFile -Path $m3uPath -Lines $playlist -Encoding $m3uEncoding -OnlyIfChanged -DryRun:$DryRun
+                if ($m3uState -eq 'same') {
+                    $report.PlaylistsUnchanged++
+                    Write-Log ('Плейлист без изменений: {0} (позиций {1})' -f $m3uPath, [int](($playlist.Count - 1) / 2))
+                } else {
+                    $report.Playlists++
+                    Write-Log ('Плейлист обновлён: {0} (позиций {1}, общее время {2})' -f $m3uPath, [int](($playlist.Count - 1) / 2), (Format-Mp3Time $playlistSeconds))
+                }
             } catch {
                 $report.Errors++
                 Write-Log ('Не удалось записать плейлист ' + $m3uPath + ': ' + $_.Exception.Message) 'ERROR'
@@ -1780,8 +1833,8 @@ function Invoke-MixSync {
     $mode = ''
     if ($DryRun) { $mode = ' (предпросмотр)' }
     if ($cancelled) { $mode += ' — ОТМЕНЕНО пользователем' }
-    $report.Summary = ('Скачано с сервера: {0}, уже было на ПК: {1}, удалено старых: {2}, плейлистов обновлено: {3}, сигнатур создано: {4}, ошибок: {5}{6}' -f `
-        $report.Copied, $report.Unchanged, $report.Removed, $report.Playlists, $report.Signatures, $report.Errors, $mode)
+    $report.Summary = ('Скачано с сервера: {0}, уже было на ПК: {1}, удалено старых: {2}, плейлистов обновлено: {3} (без изменений: {4}), сигнатур создано: {5}, ошибок: {6}{7}' -f `
+        $report.Copied, $report.Unchanged, $report.Removed, $report.Playlists, $report.PlaylistsUnchanged, $report.Signatures, $report.Errors, $mode)
     Send-Progress 'stage' $report.Summary
     Write-Log $report.Summary
     return $report
@@ -1808,13 +1861,16 @@ function Invoke-SyncSafe {
     }
     $parts = New-Object System.Collections.ArrayList
     $lastError = $null
+    $script:SiteTextCache = @{}
     try {
         if (-not $TracksOnly) {
+            $mixWatch = [System.Diagnostics.Stopwatch]::StartNew()
             try {
                 $mix = Invoke-MixSync -Cfg $Cfg -DryRun:$DryRun
                 $combined.Mix = $mix
                 foreach ($row in $mix.Rows) { [void]$combined.Rows.Add($row) }
                 if ($mix.Cancelled) { $combined.Cancelled = $true }
+                Write-Log ('Миксы: проход занял {0:N1} с' -f $mixWatch.Elapsed.TotalSeconds)
                 [void]$parts.Add('Миксы: ' + $mix.Summary)
             } catch {
                 $lastError = $_.Exception.Message
@@ -1823,11 +1879,13 @@ function Invoke-SyncSafe {
             }
         }
         if (-not $MixesOnly -and -not $combined.Cancelled) {
+            $tracksWatch = [System.Diagnostics.Stopwatch]::StartNew()
             try {
                 $tracks = Invoke-TracksSync -Cfg $Cfg -DryRun:$DryRun
                 $combined.Tracks = $tracks
                 foreach ($row in $tracks.Rows) { [void]$combined.Rows.Add($row) }
                 if ($tracks.Cancelled) { $combined.Cancelled = $true }
+                Write-Log ('Треки: проход занял {0:N1} с' -f $tracksWatch.Elapsed.TotalSeconds)
                 [void]$parts.Add('Треки: ' + $tracks.Summary)
             } catch {
                 $lastError = $_.Exception.Message
