@@ -4711,12 +4711,7 @@
     }
 
     function renderPodcasts(target, episodes) {
-        var archivedCount = episodes.all ? Math.max(0, episodes.all.length - episodes.length) : 0;
         var html = '<div class="feed-toolbar"><label class="search-field"><span aria-hidden="true">⌕</span><input id="podcast-search" type="search" placeholder="Search mixes and DJs" autocomplete="off"></label><span class="feed-count">' + episodes.length + ' episodes</span></div>';
-        if (archivedCount > 0) {
-            html += '<p class="analytics-footnote">' + archivedCount + ' archived mix' +
-                (archivedCount === 1 ? '' : 'es') + ' hidden (file removed) — their likes still count towards the mixshow total.</p>';
-        }
         if (!episodes.length) {
             html += '<div class="content-card empty-state"><p>No podcast episodes were found.</p></div>';
         } else {
@@ -4887,7 +4882,6 @@
                 var matchesShow = showEpisodeMatcher(showName, mixshow.title);
                 var showEpisodes = (episodes.all || episodes).filter(matchesShow);
                 // Mixes without a file stay in the archive: they are not listed but their likes still count.
-                var archivedEpisodes = showEpisodes.filter(function (episode) { return !!episode.removed; });
                 var matchingEpisodes = showEpisodes.filter(function (episode) { return !episode.removed; });
                 var totalLikes = showEpisodes.reduce(function (sum, episode) {
                     return sum + episode.likes;
@@ -4944,11 +4938,6 @@
                     '" aria-label="Share ' + escapeHtml(mixshow.title) + '" title="Share"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></svg></button></div>' + description + scheduleHtml + '</div></section>' +
                     '<section class="podcast-inline-player content-card" id="podcast-inline-player" hidden></section>' +
                     '<section class="mixshow-episodes"><div class="section-heading"><div><p class="eyebrow">ON-DEMAND ARCHIVE</p><h2>Available episodes</h2></div><span class="feed-count">' + matchingEpisodes.length + ' episodes</span></div>';
-                if (archivedEpisodes.length) {
-                    html += '<p class="analytics-footnote">' + archivedEpisodes.length +
-                        ' archived mix' + (archivedEpisodes.length === 1 ? '' : 'es') +
-                        ' hidden (file removed); their likes are still included in the total.</p>';
-                }
                 if (matchingEpisodes.length) {
                     html += renderMixshowEpisodeRows(matchingEpisodes, showName);
                 } else {
