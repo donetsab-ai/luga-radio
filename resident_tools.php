@@ -635,7 +635,9 @@ if ($action === 'mix_apply') {
     // ID3v2 + ID3v1: Title = show + number + extra, Artist = author, Year = current year,
     // Publisher = Lugaradio, URL = www.lradio.in.
     @set_time_limit(120);
-    $tagged = pu_write_episode_tags($target, $show['title'], $show['author'], $number, $extra);
+    $showImage = pu_show_logo_image($root, $show['author']);
+    $tagged = pu_write_episode_tags($target, $show['title'], $show['author'], $number, $extra,
+        $showImage ? $showImage['data'] : '', $showImage ? $showImage['mime'] : 'image/jpeg');
     pu_queue_add($dir, array(
         'activate' => $activate,
         'name' => $newName,
@@ -696,7 +698,9 @@ if ($action === 'mix_edit') {
     $episodeFile = pu_podcast_dir($root) . '/' . $newName;
     if (is_file($episodeFile)) {
         @set_time_limit(120);
-        pu_write_episode_tags($episodeFile, $show['title'], $show['author'], $number, $extra);
+        $showImage = pu_show_logo_image($root, $show['author']);
+        pu_write_episode_tags($episodeFile, $show['title'], $show['author'], $number, $extra,
+            $showImage ? $showImage['data'] : '', $showImage ? $showImage['mime'] : 'image/jpeg');
     }
     rt_respond(200, array(
         'ok' => true,

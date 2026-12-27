@@ -41,6 +41,10 @@ The page is opened from the **Upload Mix** button (admin menu) or from the Resid
    - `Year` (TYER / ID3v1 Year) = current year;
    - `Publisher` (TPUB) = `Lugaradio`;
    - `URL` (WXXX) = `www.lradio.in`;
+   - `Cover` (APIC, ID3v2 only) = logo of the mixshow from the site repository
+     `img/shows/<author>.jpg` (also `.jpeg`/`.png`, `OLD/img/shows` fallback); if there is no
+     show logo, the station logo `assets/img/lugaradio_white.jpg` is embedded
+     (`pu_show_logo_image()`, image ≤ 2 MB, JPEG/PNG);
    - ID3v1 Comment = `Lugaradio www.lradio.in`, Album empty, Genre 255.
    Existing ID3v2/ID3v1 tags in the source file are replaced.
 

@@ -977,14 +977,27 @@ function pu_id3_frame($id, $payload)
     return $id . pack('N', strlen($payload)) . "\x00\x00" . $payload;
 }
 
-// ID3v2.3 tag: TIT2 (Title), TPE1 (Artist), TYER (Year), TPUB (Publisher), WXXX (URL).
-function pu_id3v2_tag($title, $artist, $year, $publisher, $url)
+// ID3v2.3 APIC frame payload: ISO-8859-1 empty description, picture type 3 (front cover).
+function pu_id3_apic_payload($imageData, $imageMime)
+{
+    $mime = strtolower(trim((string)$imageMime));
+    if ($mime !== 'image/png') {
+        $mime = 'image/jpeg';
+    }
+    return "\x00" . $mime . "\x00\x03\x00" . $imageData;
+}
+
+// ID3v2.3 tag: TIT2 (Title), TPE1 (Artist), TYER (Year), TPUB (Publisher), WXXX (URL), APIC (cover).
+function pu_id3v2_tag($title, $artist, $year, $publisher, $url, $imageData = '', $imageMime = 'image/jpeg')
 {
     $frames = pu_id3_frame('TIT2', pu_id3_text_payload($title)) .
         pu_id3_frame('TPE1', pu_id3_text_payload($artist)) .
         pu_id3_frame('TYER', "\x00" . preg_replace('/[^0-9]/', '', (string)$year)) .
         pu_id3_frame('TPUB', pu_id3_text_payload($publisher)) .
         pu_id3_frame('WXXX', "\x00\x00" . preg_replace('/[^\x20-\x7E]/', '', (string)$url));
+    if (is_string($imageData) && $imageData !== '') {
+        $frames .= pu_id3_frame('APIC', pu_id3_apic_payload($imageData, $imageMime));
+    }
     return 'ID3' . "\x03\x00\x00" . pu_id3_synchsafe(strlen($frames)) . $frames;
 }
 
@@ -1023,7 +1036,7 @@ function pu_id3_title($showTitle, $number, $extra)
 
 // Rewrites ID3v2 (start of file) and ID3v1 (end of file) tags keeping the audio frames untouched.
 // Returns true on success or false on storage errors.
-function pu_write_id3_tags($path, $title, $artist, $year, $publisher, $url)
+function pu_write_id3_tags($path, $title, $artist, $year, $publisher, $url, $imageData = '', $imageMime = 'image/jpeg')
 {
     if (!is_file($path) || !is_readable($path) || !is_writable(dirname($path))) {
         return false;
@@ -1070,7 +1083,7 @@ function pu_write_id3_tags($path, $title, $artist, $year, $publisher, $url)
         $end = $start;
     }
     $comment = trim((string)$publisher . ' ' . (string)$url);
-    $tagv2 = pu_id3v2_tag($title, $artist, $year, $publisher, $url);
+    $tagv2 = pu_id3v2_tag($title, $artist, $year, $publisher, $url, $imageData, $imageMime);
     $tagv1 = pu_id3v1_tag($title, $artist, $year, $comment);
     $temp = $path . '.id3tmp_' . md5(uniqid('', true));
     $out = @fopen($temp, 'wb');
@@ -1179,10 +1192,69 @@ function pu_prune_show_mixes($documentRoot, $dataDirectory, $showAuthor, $showTi
     return $removed;
 }
 
+// Returns array('data' => bytes, 'mime' => 'image/jpeg') with the show logo from the site repository
+// (img/shows/<author>.jpg / .jpeg / .png; OLD/img/shows fallback), else the station logo.
+function pu_show_logo_image($documentRoot, $showAuthor)
+{
+    $author = trim((string)$showAuthor);
+    if ($author === '') {
+        return false;
+    }
+    $root = rtrim((string)$documentRoot, '/\\');
+    $siteRoot = dirname(dirname(__FILE__));
+    $dirs = array();
+    if ($root !== '') {
+        $dirs[] = $root . '/img/shows/';
+        $dirs[] = $root . '/OLD/img/shows/';
+    }
+    $dirs[] = $siteRoot . '/img/shows/';
+    $dirs[] = $siteRoot . '/OLD/img/shows/';
+    $extensions = array('jpg', 'jpeg', 'png');
+    if (strpos($author, '/') === false && strpos($author, '\\') === false && strpos($author, '..') === false) {
+        foreach ($dirs as $dir) {
+            foreach ($extensions as $ext) {
+                $file = $dir . $author . '.' . $ext;
+                if (!is_file($file) || !is_readable($file)) {
+                    continue;
+                }
+                $size = (int)@filesize($file);
+                if ($size <= 0 || $size > 2097152) {
+                    continue;
+                }
+                $info = @getimagesize($file);
+                if (!$info || !isset($info['mime']) || ($info['mime'] !== 'image/jpeg' && $info['mime'] !== 'image/png')) {
+                    continue;
+                }
+                $data = @file_get_contents($file);
+                if (is_string($data) && $data !== '') {
+                    return array('data' => $data, 'mime' => $info['mime']);
+                }
+            }
+        }
+    }
+    // Fallback: station logo stored in the site repository.
+    $fallbacks = array($siteRoot . '/assets/img/lugaradio_white.jpg', $siteRoot . '/assets/img/mainlogo_m.png');
+    foreach ($fallbacks as $file) {
+        if (!is_file($file) || !is_readable($file)) {
+            continue;
+        }
+        $size = (int)@filesize($file);
+        if ($size <= 0 || $size > 2097152) {
+            continue;
+        }
+        $info = @getimagesize($file);
+        $data = @file_get_contents($file);
+        if (is_string($data) && $data !== '' && $info && isset($info['mime'])) {
+            return array('data' => $data, 'mime' => $info['mime']);
+        }
+    }
+    return false;
+}
+
 // Writes the standard station tags for a mixshow episode:
 // Title = show title + number + extra text, Artist = show author, Year = current year,
-// Publisher = Lugaradio, URL = www.lradio.in.
-function pu_write_episode_tags($path, $showTitle, $showAuthor, $number, $extra)
+// Publisher = Lugaradio, URL = www.lradio.in; optional APIC cover (show logo).
+function pu_write_episode_tags($path, $showTitle, $showAuthor, $number, $extra, $imageData = '', $imageMime = 'image/jpeg')
 {
     return pu_write_id3_tags(
         $path,
@@ -1190,6 +1262,8 @@ function pu_write_episode_tags($path, $showTitle, $showAuthor, $number, $extra)
         trim((string)$showAuthor),
         date('Y'),
         'Lugaradio',
-        'www.lradio.in'
+        'www.lradio.in',
+        $imageData,
+        $imageMime
     );
 }
