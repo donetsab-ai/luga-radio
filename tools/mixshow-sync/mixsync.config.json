@@ -1,6 +1,7 @@
 ﻿{
     "source":  {
                    "podcastDir":  "W:\\mp3_lradio\\main\\podcast",
+                   "baseDir":  "W:\\mp3_lradio\\main\\base",
                    "dataDir":  "W:\\data",
                    "siteBaseUrl":  "https://lradio.in"
                },
@@ -11,6 +12,17 @@
     "schedule":  {
                      "useRotation":  true
                  },
+    "tracks":  {
+                   "enabled":  true,
+                   "musicRoot":  "D:\\SAM",
+                   "genres":  [
+                                  "chill",
+                                  "house",
+                                  "trance",
+                                  "re"
+                              ],
+                   "localDb":  "tracks-db.txt"
+               },
     "signatures":  {
                        "enabled":  true,
                        "ffmpegPath":  "ffmpeg",

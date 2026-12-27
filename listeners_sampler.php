@@ -459,6 +459,16 @@ if (is_file($signatureLibraryDir . '/inc/track_signatures.php')) {
     }
 }
 
+// Tracks database (data/tracks.txt): every music track available for air, so the broadcasting
+// PC does not list the server folders but compares its local folders against this file.
+$tracksLibraryDir = is_file($samplerDir . '/inc/tracks_db.php') ? $samplerDir : $root;
+if (is_file($tracksLibraryDir . '/inc/tracks_db.php')) {
+    require_once $tracksLibraryDir . '/inc/tracks_db.php';
+    if (function_exists('trdb_maybe_refresh')) {
+        trdb_maybe_refresh($root, $root . '/data', 300);
+    }
+}
+
 sampler_hourly_playlists($root, $parentRoot);
 sampler_legacy_peak($root . '/data/peak.txt', $lastSample);
 if ($webMode) {

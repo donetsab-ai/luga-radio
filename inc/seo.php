@@ -79,7 +79,7 @@ function lr_data_dirs()
 
 function lr_data_file($name)
 {
-    $allowed = array('main.txt', 'air_base.txt', 'base.txt', 'top40.txt', 'signatures.txt');
+    $allowed = array('main.txt', 'air_base.txt', 'base.txt', 'top40.txt', 'signatures.txt', 'tracks.txt');
     if (!in_array($name, $allowed, true)) {
         return '';
     }

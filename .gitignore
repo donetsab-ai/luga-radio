@@ -50,4 +50,5 @@ OLD/comment_news/log_base.txt
 tools/mixshow-sync/mixsync.log
 tools/mixshow-sync/mixsync.log.old
 tools/mixshow-sync/mixsync.lock
+tools/mixshow-sync/tracks-db.txt
 

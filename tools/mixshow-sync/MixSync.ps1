@@ -68,6 +68,7 @@ function New-DefaultConfig {
     return [ordered]@{
         source   = [ordered]@{
             podcastDir  = 'W:\mp3_lradio\main\podcast'
+            baseDir     = 'W:\mp3_lradio\main\base'
             dataDir     = 'W:\data'
             siteBaseUrl = 'https://lradio.in'
         }
@@ -77,6 +78,12 @@ function New-DefaultConfig {
         }
         schedule = [ordered]@{
             useRotation = $true
+        }
+        tracks   = [ordered]@{
+            enabled   = $true
+            musicRoot = 'D:\SAM'
+            genres    = @('chill', 'house', 'trance', 're')
+            localDb   = 'tracks-db.txt'
         }
         signatures = [ordered]@{
             enabled     = $true
@@ -1000,6 +1007,438 @@ function Update-EpisodeSignatures {
 }
 
 # ---------------------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------------------------
+# Music tracks: local database on the air PC (D:\SAM\<genre>) and the site database
+# (data/tracks.txt). The local database is a small text file next to the config, so folders
+# are compared against it instead of asking the server on every run.
+# ---------------------------------------------------------------------------------------------
+
+# Local folder of a genre: "re" from the config is matched to the folder "RE" on disk.
+function Resolve-GenreFolder {
+    param([string]$MusicRoot, [string]$Genre)
+    $configured = [System.IO.Path]::Combine($MusicRoot, $Genre)
+    if (Test-PathSafe $configured) { return $configured }
+    if (-not (Test-PathSafe $MusicRoot)) { return $configured }
+    $dirs = @()
+    try { $dirs = @(Get-ChildItem -LiteralPath $MusicRoot -Directory -ErrorAction SilentlyContinue) } catch { $dirs = @() }
+    foreach ($dir in $dirs) {
+        if ($dir.Name.ToLowerInvariant() -eq $Genre.ToLowerInvariant()) { return $dir.FullName }
+    }
+    return $configured
+}
+
+function Get-LocalTracksDbPath {
+    param($Cfg)
+    $name = [string](Get-ConfigValue $Cfg 'tracks.localDb' 'tracks-db.txt')
+    if ($name -eq '') { $name = 'tracks-db.txt' }
+    if ([System.IO.Path]::IsPathRooted($name)) { return $name }
+    return [System.IO.Path]::Combine($script:AppDir, $name)
+}
+
+# Local tracks database: genre -> name -> @{ Size; MTime; Sig }.
+# Line format: genre|name|size|mtime|signature|folder   (signature: ok | no | -)
+function Read-LocalTracksDb {
+    param([string]$Path)
+    $state = @{}
+    if (-not (Test-PathSafe $Path)) { return $state }
+    $text = ''
+    try { $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8) } catch { return $state }
+    foreach ($rawLine in ($text -split "`r?`n")) {
+        $line = $rawLine.TrimStart([char]0xFEFF)
+        if ($line.Trim() -eq '' -or $line.StartsWith('#')) { continue }
+        $f = $line.Split('|')
+        if ($f.Length -lt 5) { continue }
+        $genre = $f[0].Trim().ToLowerInvariant()
+        $name = $f[1].Trim()
+        if ($genre -eq '' -or $name -eq '') { continue }
+        $size = [int64]0
+        [void][int64]::TryParse($f[2].Trim(), [ref]$size)
+        $mtime = [int64]0
+        [void][int64]::TryParse($f[3].Trim(), [ref]$mtime)
+        if (-not $state.ContainsKey($genre)) { $state[$genre] = @{} }
+        $state[$genre][$name] = @{ Size = $size; MTime = $mtime; Sig = $f[4].Trim().ToLowerInvariant() }
+    }
+    return $state
+}
+
+function Write-LocalTracksDb {
+    param($Cfg, $State, $Folders, [string]$MusicRoot)
+    $path = Get-LocalTracksDbPath $Cfg
+    $dir = Split-Path -Parent $path
+    if ($dir -and -not (Test-PathSafe $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $now = Get-Date
+    $unix = [int64](($now.ToUniversalTime() - (New-Object DateTime(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc))).TotalSeconds)
+    $lines = New-Object System.Collections.ArrayList
+    [void]$lines.Add('# LUGA RADIO MixSync - local tracks database (music on the air PC)')
+    [void]$lines.Add('# updated: ' + $now.ToString('yyyy-MM-dd HH:mm:ss') + ' (unix ' + $unix + ')')
+    [void]$lines.Add('# music root: ' + $MusicRoot)
+    [void]$lines.Add('# fields: genre|name|size|mtime|signature|folder')
+    $genres = @($State.Keys | Sort-Object)
+    foreach ($genre in $genres) {
+        $folder = ''
+        if ($Folders -and $Folders.ContainsKey($genre)) { $folder = [string]$Folders[$genre] }
+        $names = @($State[$genre].Keys | Sort-Object)
+        foreach ($name in $names) {
+            $entry = $State[$genre][$name]
+            $sig = [string]$entry.Sig
+            if ($sig -eq '') { $sig = '-' }
+            [void]$lines.Add(('{0}|{1}|{2}|{3}|{4}|{5}' -f $genre, $name, $entry.Size, $entry.MTime, $sig, $folder))
+        }
+    }
+    $text = ($lines -join "`r`n") + "`r`n"
+    $temp = $path + '.part'
+    [System.IO.File]::WriteAllText($temp, $text, (New-Object System.Text.UTF8Encoding($false)))
+    if (Test-PathSafe $path) { Remove-Item -LiteralPath $path -Force }
+    Move-Item -LiteralPath $temp -Destination $path -Force
+    return $path
+}
+
+# Files of one local genre folder (fast listing: name -> @{ Size; MTime }).
+function Get-LocalGenreFiles {
+    param([string]$Folder)
+    $files = @{}
+    if (-not (Test-PathSafe $Folder)) { return $files }
+    $items = @(Get-ChildItem -LiteralPath $Folder -Filter '*.mp3' -File -ErrorAction SilentlyContinue)
+    $epoch = New-Object DateTime(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    foreach ($item in $items) {
+        $files[$item.Name] = @{
+            Size  = [int64]$item.Length
+            MTime = [int64](($item.LastWriteTimeUtc - $epoch).TotalSeconds)
+        }
+    }
+    return $files
+}
+
+# Syncs music tracks (base) with the site: reads data/tracks.txt, downloads new tracks into
+# D:\SAM\<genre>, updates the local tracks database and creates/uploads missing track
+# signatures (base/<genre>/Waves/*.png) after checking data/signatures.txt.
+function Invoke-TracksSync {
+    param($Cfg, [switch]$DryRun)
+
+    $report = [pscustomobject]@{
+        Started           = (Get-Date)
+        Finished          = $null
+        Rows              = (New-Object System.Collections.ArrayList)
+        Downloaded        = 0
+        Existing          = 0
+        SiteTracks        = 0
+        LocalTracks       = 0
+        SignaturesChecked = 0
+        SignaturesCreated = 0
+        SignaturesExisting = 0
+        SignatureErrors   = 0
+        Errors            = 0
+        LocalDbUpdated    = $false
+        Cancelled         = $false
+        Summary           = ''
+    }
+
+    if (-not [bool](Get-ConfigValue $Cfg 'tracks.enabled' $true)) {
+        $report.Finished = Get-Date
+        $report.Summary = 'выключено (tracks.enabled=false)'
+        return $report
+    }
+
+    $musicRoot = [string](Get-ConfigValue $Cfg 'tracks.musicRoot' 'D:\SAM')
+    $genres = @(Get-ConfigValue $Cfg 'tracks.genres' @('chill', 'house', 'trance', 're'))
+    if ($musicRoot -eq '') { throw 'Треки: не задана папка музыки (tracks.musicRoot).' }
+
+    # Root of the audio tree on the site (W:\mp3_lradio\main): parent of the podcast folder.
+    $mainRoot = ''
+    $podcastDir = [string](Get-ConfigValue $Cfg 'source.podcastDir' '')
+    if ($podcastDir -ne '') { $mainRoot = Split-Path -Parent $podcastDir }
+    if ($mainRoot -eq '') {
+        $baseDirCfg = [string](Get-ConfigValue $Cfg 'source.baseDir' '')
+        if ($baseDirCfg -ne '') { $mainRoot = Split-Path -Parent $baseDirCfg }
+    }
+
+    # 1. Site tracks database (data/tracks.txt)
+    Send-Progress 'stage' 'Треки: чтение базы треков сайта (data/tracks.txt)...'
+    $siteText = Read-SiteTextFile $Cfg 'tracks.txt'
+    if ($null -eq $siteText) {
+        throw ('База треков сайта недоступна (data/tracks.txt): проверьте диск ' + (Get-ConfigValue $Cfg 'source.dataDir' '') + ' или siteBaseUrl.')
+    }
+    $site = @{}   # genre -> name -> @{ Size; MTime; Rel }
+    foreach ($rawLine in ($siteText -split "`r?`n")) {
+        $line = $rawLine.TrimStart([char]0xFEFF)
+        if ($line.Trim() -eq '' -or $line.StartsWith('#')) { continue }
+        $f = $line.Split('|')
+        if ($f.Length -lt 5) { continue }
+        $genre = $f[0].Trim().ToLowerInvariant()
+        $name = $f[1].Trim()
+        if ($genre -eq '' -or $name -eq '') { continue }
+        $size = [int64]0
+        [void][int64]::TryParse($f[2].Trim(), [ref]$size)
+        $mtime = [int64]0
+        [void][int64]::TryParse($f[3].Trim(), [ref]$mtime)
+        $rel = $f[4].Trim().Replace('/', '\')
+        $marker = 'mp3_lradio\main\'
+        if ($rel.ToLowerInvariant().StartsWith($marker)) { $rel = $rel.Substring($marker.Length) }
+        if (-not $site.ContainsKey($genre)) { $site[$genre] = @{} }
+        $site[$genre][$name] = @{ Size = $size; MTime = $mtime; Rel = $rel }
+    }
+    foreach ($g in @($site.Keys)) { $report.SiteTracks += $site[$g].Count }
+    Write-Log ('Треки: в базе сайта {0} трек(ов), жанров: {1}' -f $report.SiteTracks, $site.Count)
+
+    # 2. Local database + local folders
+    Send-Progress 'stage' 'Треки: сверка локальной базы с папками на ПК...'
+    $dbPath = Get-LocalTracksDbPath $Cfg
+    $localDb = Read-LocalTracksDb $dbPath
+    $local = @{}    # genre -> name -> @{ Size; MTime; Sig }
+    $folders = @{}  # genre -> local folder
+    $localChanged = $false
+    foreach ($genreRaw in $genres) {
+        $genre = ([string]$genreRaw).Trim().ToLowerInvariant()
+        if ($genre -eq '') { continue }
+        $folder = Resolve-GenreFolder -MusicRoot $musicRoot -Genre ([string]$genreRaw).Trim()
+        $folders[$genre] = $folder
+        if (-not $DryRun -and -not (Test-PathSafe $folder)) {
+            try { New-Item -ItemType Directory -Path $folder -Force | Out-Null } catch { }
+        }
+        $onDisk = Get-LocalGenreFiles $folder
+        $dbGenre = @{}
+        if ($localDb.ContainsKey($genre)) { $dbGenre = $localDb[$genre] }
+        $state = @{}
+        foreach ($name in $onDisk.Keys) {
+            $sig = '-'
+            if ($dbGenre.ContainsKey($name) -and [int64]$dbGenre[$name].Size -eq [int64]$onDisk[$name].Size) {
+                $sig = [string]$dbGenre[$name].Sig
+                if ($sig -eq '') { $sig = '-' }
+            }
+            $state[$name] = @{ Size = $onDisk[$name].Size; MTime = $onDisk[$name].MTime; Sig = $sig }
+        }
+        $same = ($dbGenre.Count -eq $state.Count)
+        if ($same) {
+            foreach ($name in $state.Keys) {
+                if (-not $dbGenre.ContainsKey($name) -or [int64]$dbGenre[$name].Size -ne [int64]$state[$name].Size) {
+                    $same = $false
+                    break
+                }
+            }
+        }
+        if (-not $same) { $localChanged = $true }
+        $local[$genre] = $state
+    }
+    $dbExists = Test-PathSafe $dbPath
+    if (-not $dbExists) { $localChanged = $true }
+
+    if ($mainRoot -eq '') {
+        throw 'Треки: не удалось определить корень аудио на сайте (source.podcastDir / source.baseDir).'
+    }
+
+    # 3. Compare: which site tracks are missing on the air PC
+    $toDownload = New-Object System.Collections.ArrayList
+    foreach ($genreRaw in $genres) {
+        $genre = ([string]$genreRaw).Trim().ToLowerInvariant()
+        if ($genre -eq '' -or -not $site.ContainsKey($genre)) { continue }
+        $have = $local[$genre]
+        if ($null -eq $have) { $have = @{}; $local[$genre] = $have }
+        $genreNew = 0
+        foreach ($name in @($site[$genre].Keys | Sort-Object)) {
+            $siteEntry = $site[$genre][$name]
+            $needDownload = $true
+            if ($have.ContainsKey($name) -and [int64]$have[$name].Size -eq [int64]$siteEntry.Size) {
+                $needDownload = $false
+                $report.Existing++
+            }
+            if ($needDownload) {
+                $genreNew++
+                [void]$toDownload.Add([pscustomobject]@{
+                    Genre = $genre; Name = $name; Size = [int64]$siteEntry.Size; MTime = [int64]$siteEntry.MTime;
+                    Rel = [string]$siteEntry.Rel; Folder = [string]$folders[$genre]
+                })
+            }
+        }
+        [void]$report.Rows.Add([pscustomobject]@{
+            Day = $genre; Time = ''; Show = ''; Episode = ''; Duration = '';
+            Status = ('на сайте {0}, на ПК {1}, новых {2}' -f $site[$genre].Count, $have.Count, $genreNew)
+        })
+    }
+    Write-Log ('Треки: сверка с ПК — уже есть {0}, нужно скачать {1}' -f $report.Existing, $toDownload.Count)
+
+    # 4. Download new tracks into D:\SAM\<genre>
+    $totalBytes = [int64]0
+    foreach ($item in $toDownload) { $totalBytes += $item.Size }
+    $script:Control.FileCount = $toDownload.Count
+    $script:Control.FileIndex = 0
+    $script:Control.OverallTotal = $totalBytes
+    $script:Control.OverallDone = [int64]0
+    $script:Control.FileBase = [int64]0
+    $script:Control.SpeedBps = 0.0
+    Send-Progress 'copy'
+
+    $cancelled = $false
+    foreach ($item in $toDownload) {
+        if ($script:Control.CancelRequested) { $cancelled = $true; break }
+        $sourcePath = ''
+        if ($item.Rel -ne '') { $sourcePath = [System.IO.Path]::Combine($mainRoot, $item.Rel) }
+        if ($sourcePath -eq '' -or -not (Test-PathSafe $sourcePath)) {
+            $fallback = [System.IO.Path]::Combine([System.IO.Path]::Combine($mainRoot, 'base'), $item.Genre)
+            $fallback = [System.IO.Path]::Combine($fallback, $item.Name)
+            if (Test-PathSafe $fallback) { $sourcePath = $fallback } else { $sourcePath = '' }
+        }
+        if ($sourcePath -eq '') {
+            $report.Errors++
+            Write-Log ('Треки: файл на сервере не найден: {0}/{1}' -f $item.Genre, $item.Name) 'ERROR'
+            [void]$report.Rows.Add([pscustomobject]@{ Day = $item.Genre; Time = ''; Show = ''; Episode = $item.Name; Duration = ''; Status = 'нет файла на сервере' })
+            continue
+        }
+        if (-not $DryRun) {
+            $script:Control.FileIndex++
+            $script:Control.FileBase = $script:Control.OverallDone
+            $script:Control.SpeedBps = 0.0
+            Send-Progress 'copy'
+            Write-Log ('Треки: загрузка {0} из {1}: {2} ({3:N1} МБ)' -f $script:Control.FileIndex, $script:Control.FileCount, $item.Name, ($item.Size / 1MB))
+        }
+        try {
+            $status = Copy-EpisodeFile -SourcePath $sourcePath -DestinationFolder $item.Folder -Force -DryRun:$DryRun
+        } catch {
+            $status = 'ошибка: ' + $_.Exception.Message
+            $report.Errors++
+            Write-Log ('Треки: не удалось скачать {0}: {1}' -f $item.Name, $_.Exception.Message) 'ERROR'
+        }
+        if ($status -eq 'отменено') {
+            $cancelled = $true
+            [void]$report.Rows.Add([pscustomobject]@{ Day = $item.Genre; Time = ''; Show = ''; Episode = $item.Name; Duration = ''; Status = 'отменено' })
+            break
+        }
+        $displayStatus = $status
+        if ($status -eq 'скопирован' -or $status -eq 'будет скопирован') { $displayStatus = 'скачан' }
+        if ($DryRun -and $status -eq 'будет скопирован') { $displayStatus = 'нужно скачать' }
+        if ($status -eq 'скопирован' -or $status -eq 'будет скопирован') { $report.Downloaded++ }
+        if ($status -eq 'скопирован' -or $status -eq 'будет скопирован' -or $status -eq 'без изменений') {
+            if ($null -eq $local[$item.Genre]) { $local[$item.Genre] = @{} }
+            $local[$item.Genre][$item.Name] = @{ Size = $item.Size; MTime = $item.MTime; Sig = '-' }
+            $localChanged = $true
+        }
+        $seconds = 0
+        try {
+            $destPath = [System.IO.Path]::Combine($item.Folder, $item.Name)
+            if (Test-PathSafe $destPath) { $seconds = Get-Mp3Duration $destPath } else { $seconds = Get-Mp3Duration $sourcePath }
+        } catch { $seconds = 0 }
+        Write-Log ('Треки: {0} — {1} ({2}, {3:N1} МБ)' -f $item.Name, $displayStatus, (Format-Mp3Time $seconds), ($item.Size / 1MB))
+        [void]$report.Rows.Add([pscustomobject]@{
+            Day = $item.Genre; Time = ''; Show = ''; Episode = $item.Name; Duration = (Format-Mp3Time $seconds); Status = $displayStatus
+        })
+    }
+
+    # 5. Signatures for tracks (base/<genre>/Waves/<track>.png), checked against data/signatures.txt
+    if (-not $cancelled -and [bool](Get-ConfigValue $Cfg 'signatures.enabled' $true)) {
+        Send-Progress 'stage' 'Треки: сверка сигнатур с базой сайта (data/signatures.txt)...'
+        $sigText = Read-SiteTextFile $Cfg 'signatures.txt'
+        $sigAvailable = @{}
+        if ($null -ne $sigText) {
+            foreach ($rawLine in ($sigText -split "`r?`n")) {
+                $line = $rawLine.TrimStart([char]0xFEFF)
+                if ($line.Trim() -eq '' -or $line.StartsWith('#')) { continue }
+                $f = $line.Split('|')
+                if ($f.Length -lt 4) { continue }
+                if ($f[0].Trim() -ne 'ok' -or $f[1].Trim() -ne 'base') { continue }
+                $key = ([string]$f[3]).Trim().ToLowerInvariant()
+                if ($key -ne '') { $sigAvailable[$key] = $true }
+            }
+            Write-Log ('Треки: в базе сигнатур сайта {0} сигнатур(ы) для музыки' -f $sigAvailable.Count)
+        } else {
+            Write-Log 'Треки: база сигнатур сайта недоступна (data/signatures.txt) — проверка по файлам на сервере.' 'WARN'
+        }
+
+        $forceSig = [bool](Get-ConfigValue $Cfg 'signatures.force' $false)
+        $ffmpeg = ''
+        $ffmpegResolved = $false
+        $ffmpegMissing = $false
+        foreach ($genreRaw in $genres) {
+            if ($cancelled -or $ffmpegMissing) { break }
+            $genre = ([string]$genreRaw).Trim().ToLowerInvariant()
+            if ($genre -eq '' -or -not $site.ContainsKey($genre)) { continue }
+            if (-not $local.ContainsKey($genre) -or $null -eq $local[$genre]) { continue }
+            $have = $local[$genre]
+            foreach ($name in @($site[$genre].Keys | Sort-Object)) {
+                if ($script:Control.CancelRequested) { $cancelled = $true; break }
+                if (-not $have.ContainsKey($name)) { continue }
+                $report.SignaturesChecked++
+                $title = [System.IO.Path]::GetFileNameWithoutExtension($name)
+                $key = $title.ToLowerInvariant()
+                $sigPath = ''
+                $rel = [string]$site[$genre][$name].Rel
+                if ($rel -ne '') {
+                    $relDir = [System.IO.Path]::GetDirectoryName($rel)
+                    $sigRel = [System.IO.Path]::Combine([System.IO.Path]::Combine($relDir, 'Waves'), ($title + '.png'))
+                    $sigPath = [System.IO.Path]::Combine($mainRoot, $sigRel)
+                }
+                $sigKnown = $sigAvailable.ContainsKey($key)
+                if (-not $sigKnown -and $null -eq $sigText -and $sigPath -ne '' -and (Test-PathSafe $sigPath)) { $sigKnown = $true }
+                if ($sigKnown -and -not $forceSig) {
+                    $report.SignaturesExisting++
+                    if ([string]$have[$name].Sig -ne 'ok') { $have[$name].Sig = 'ok'; $localChanged = $true }
+                    continue
+                }
+                # Uploaded earlier, the site database simply has not refreshed yet.
+                if (-not $forceSig -and [string]$have[$name].Sig -eq 'ok' -and $sigPath -ne '' -and (Test-PathSafe $sigPath)) {
+                    $report.SignaturesExisting++
+                    $sigAvailable[$key] = $true
+                    continue
+                }
+                if ($sigPath -eq '') { continue }
+                if ($DryRun) {
+                    Write-Log ('Треки: сигнатура нужна (предпросмотр): {0}/{1}' -f $genre, $name)
+                    continue
+                }
+                if (-not $ffmpegResolved) {
+                    $ffmpeg = Resolve-FfmpegPath $Cfg
+                    $ffmpegResolved = $true
+                    if ($ffmpeg -eq '') {
+                        Write-Log 'Треки: FFmpeg не найден (signatures.ffmpegPath) — сигнатуры не создаются.' 'WARN'
+                        $ffmpegMissing = $true
+                        $report.SignatureErrors++
+                    }
+                }
+                if ($ffmpegMissing) { break }
+                $localPath = [System.IO.Path]::Combine($folders[$genre], $name)
+                Send-Progress 'stage' ('Генерация сигнатуры трека: ' + $name)
+                $gen = New-WaveSignature -Cfg $Cfg -Episode ([pscustomobject]@{ SourcePath = $localPath }) -OutputPath $sigPath -Ffmpeg $ffmpeg
+                if ($gen.Ok) {
+                    $report.SignaturesCreated++
+                    $sigAvailable[$key] = $true
+                    $have[$name].Sig = 'ok'
+                    $localChanged = $true
+                    Write-Log ('Треки: сигнатура создана и загружена на сайт: {0}/Waves/{1}.png' -f $genre, $title)
+                    [void]$report.Rows.Add([pscustomobject]@{ Day = $genre; Time = ''; Show = ''; Episode = $name; Duration = ''; Status = 'сигнатура создана' })
+                } else {
+                    $report.SignatureErrors++
+                    Write-Log ('Треки: сигнатура для {0}: ошибка — {1}' -f $name, $gen.Error) 'ERROR'
+                }
+            }
+        }
+        Write-Log ('Треки: сигнатуры — проверено {0}, уже есть {1}, создано {2}, ошибок {3}' -f `
+            $report.SignaturesChecked, $report.SignaturesExisting, $report.SignaturesCreated, $report.SignatureErrors)
+    }
+
+    # 6. Local tracks database (what is on the air PC now)
+    if (-not $DryRun -and $localChanged) {
+        try {
+            $written = Write-LocalTracksDb -Cfg $Cfg -State $local -Folders $folders -MusicRoot $musicRoot
+            $report.LocalDbUpdated = $true
+            Write-Log ('Треки: локальная база обновлена: ' + $written)
+        } catch {
+            $report.Errors++
+            Write-Log ('Треки: не удалось записать локальную базу: ' + $_.Exception.Message) 'ERROR'
+        }
+    }
+
+    # 7. Summary
+    foreach ($g in @($local.Keys)) { $report.LocalTracks += $local[$g].Count }
+    $report.Finished = Get-Date
+    $report.Cancelled = $cancelled
+    $mode = ''
+    if ($DryRun) { $mode = ' (предпросмотр)' }
+    if ($cancelled) { $mode += ' — ОТМЕНЕНО пользователем' }
+    $report.Summary = ('на сайте {0}, на ПК {1}, скачано {2}, сигнатур создано {3}, ошибок {4}{5}' -f `
+        $report.SiteTracks, $report.LocalTracks, $report.Downloaded, $report.SignaturesCreated, $report.Errors, $mode)
+    Send-Progress 'stage' $report.Summary
+    Write-Log ('Треки: ' + $report.Summary)
+    return $report
+}
+
 # Main sync pass
 # ---------------------------------------------------------------------------------------------
 
@@ -1274,20 +1713,62 @@ function Invoke-MixSync {
     return $report
 }
 
-# Single pass under the single-instance lock.
+# Single pass under the single-instance lock: mixshows and (unless -MixesOnly) music tracks.
 function Invoke-SyncSafe {
-    param($Cfg, [switch]$DryRun)
+    param($Cfg, [switch]$DryRun, [switch]$MixesOnly, [switch]$TracksOnly)
+
     $lockPath = Get-LockFilePath $Cfg
     $lock = Enter-SyncLock -Path $lockPath -TimeoutSeconds 60
     if ($null -eq $lock) {
         Write-Log 'Синхронизация уже выполняется в другом процессе — пропуск.' 'WARN'
         return $null
     }
+    $combined = [pscustomobject]@{
+        Started   = (Get-Date)
+        Finished  = $null
+        Rows      = (New-Object System.Collections.ArrayList)
+        Cancelled = $false
+        Summary   = ''
+        Mix       = $null
+        Tracks    = $null
+    }
+    $parts = New-Object System.Collections.ArrayList
+    $lastError = $null
     try {
-        return (Invoke-MixSync -Cfg $Cfg -DryRun:$DryRun)
-    } catch {
-        Write-Log ('Ошибка синхронизации: ' + $_.Exception.Message) 'ERROR'
-        throw
+        if (-not $TracksOnly) {
+            try {
+                $mix = Invoke-MixSync -Cfg $Cfg -DryRun:$DryRun
+                $combined.Mix = $mix
+                foreach ($row in $mix.Rows) { [void]$combined.Rows.Add($row) }
+                if ($mix.Cancelled) { $combined.Cancelled = $true }
+                [void]$parts.Add('Миксы: ' + $mix.Summary)
+            } catch {
+                $lastError = $_.Exception.Message
+                Write-Log ('Ошибка синхронизации миксов: ' + $lastError) 'ERROR'
+                [void]$parts.Add('Миксы: ошибка — ' + $lastError)
+            }
+        }
+        if (-not $MixesOnly -and -not $combined.Cancelled) {
+            try {
+                $tracks = Invoke-TracksSync -Cfg $Cfg -DryRun:$DryRun
+                $combined.Tracks = $tracks
+                foreach ($row in $tracks.Rows) { [void]$combined.Rows.Add($row) }
+                if ($tracks.Cancelled) { $combined.Cancelled = $true }
+                [void]$parts.Add('Треки: ' + $tracks.Summary)
+            } catch {
+                $lastError = $_.Exception.Message
+                Write-Log ('Ошибка синхронизации треков: ' + $lastError) 'ERROR'
+                [void]$parts.Add('Треки: ошибка — ' + $lastError)
+            }
+        }
+        $combined.Finished = Get-Date
+        $combined.Summary = ($parts -join ' | ')
+        if ($null -eq $combined.Mix -and $null -eq $combined.Tracks -and $null -ne $lastError) {
+            throw $lastError
+        }
+        Write-Log $combined.Summary
+        Send-Progress 'stage' $combined.Summary
+        return $combined
     } finally {
         Exit-SyncLock $lock
     }
@@ -1383,10 +1864,11 @@ function Show-Gui {
     $dailyTime = [string](Get-ConfigValue $config 'dailyTime' '18:00')
     $mixesRoot = [string](Get-ConfigValue $config 'target.mixesRoot' 'C:\SAM\Mixes')
     $m3uDir = [string](Get-ConfigValue $config 'target.m3uDir' '')
+    $musicRoot = [string](Get-ConfigValue $config 'tracks.musicRoot' 'D:\SAM')
     $runOnStart = [bool](Get-ConfigValue $config 'runOnStart' $true)
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'LUGA RADIO — синхронизация миксов для SAM'
+    $form.Text = 'LUGA RADIO — синхронизация миксов и треков для SAM'
     $form.Size = New-Object System.Drawing.Size(1180, 760)
     $form.MinimumSize = New-Object System.Drawing.Size(1020, 580)
     $form.StartPosition = 'CenterScreen'
@@ -1397,7 +1879,7 @@ function Show-Gui {
     $top.Height = 164
 
     $lblTitle = New-Object System.Windows.Forms.Label
-    $lblTitle.Text = 'Свежие миксы с сайта → ' + $mixesRoot
+    $lblTitle.Text = 'Миксы → ' + $mixesRoot + '   ·   Треки → ' + $musicRoot
     $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
     $lblTitle.AutoSize = $true
     $lblTitle.Location = New-Object System.Drawing.Point(14, 10)
@@ -1453,6 +1935,13 @@ function Show-Gui {
     $btnUpdate.Height = 30
     $btnUpdate.Margin = New-Object System.Windows.Forms.Padding(3, 3, 8, 3)
     $buttons.Controls.Add($btnUpdate)
+
+    $btnTracks = New-Object System.Windows.Forms.Button
+    $btnTracks.Text = 'Новые треки'
+    $btnTracks.Width = 110
+    $btnTracks.Height = 30
+    $btnTracks.Margin = New-Object System.Windows.Forms.Padding(3, 3, 8, 3)
+    $buttons.Controls.Add($btnTracks)
 
     $btnPause = New-Object System.Windows.Forms.Button
     $btnPause.Text = 'Пауза'
@@ -1513,7 +2002,7 @@ function Show-Gui {
     $listView.FullRowSelect = $true
     $listView.GridLines = $true
     $listView.HideSelection = $false
-    $listView.Columns.Add('День', 90) | Out-Null
+    $listView.Columns.Add('День / жанр', 95) | Out-Null
     $listView.Columns.Add('Время', 55) | Out-Null
     $listView.Columns.Add('Шоу', 230) | Out-Null
     $listView.Columns.Add('Выпуск', 310) | Out-Null
@@ -1547,6 +2036,7 @@ function Show-Gui {
         param([bool]$Value)
         $script:Busy = $Value
         $btnUpdate.Enabled = -not $Value
+        $btnTracks.Enabled = -not $Value
         $btnTask.Enabled = -not $Value
         $chkDry.Enabled = -not $Value
         $btnPause.Enabled = $Value
@@ -1575,9 +2065,12 @@ function Show-Gui {
                 [void]$item.SubItems.Add([string]$row.Duration)
                 [void]$item.SubItems.Add([string]$row.Status)
                 if ([string]$row.Status -like 'скопирован*') { $item.BackColor = [System.Drawing.Color]::FromArgb(232, 248, 232) }
+                elseif ([string]$row.Status -like 'скачан*') { $item.BackColor = [System.Drawing.Color]::FromArgb(232, 248, 232) }
+                elseif ([string]$row.Status -like 'сигнатура создана*') { $item.BackColor = [System.Drawing.Color]::FromArgb(232, 248, 232) }
                 elseif ([string]$row.Status -like 'ошибка*') { $item.BackColor = [System.Drawing.Color]::FromArgb(253, 232, 232) }
-                elseif ([string]$row.Status -like 'нет выпуска*') { $item.BackColor = [System.Drawing.Color]::FromArgb(255, 248, 220) }
-                elseif ([string]$row.Status -like 'уже есть*') { $item.BackColor = [System.Drawing.Color]::FromArgb(236, 243, 252) }
+                elseif ([string]$row.Status -like 'нет выпуска*' -or [string]$row.Status -like 'нет файла*') { $item.BackColor = [System.Drawing.Color]::FromArgb(255, 248, 220) }
+                elseif ([string]$row.Status -like 'нужно скачать*') { $item.BackColor = [System.Drawing.Color]::FromArgb(255, 248, 220) }
+                elseif ([string]$row.Status -like 'уже есть*' -or [string]$row.Status -like 'на сайте*') { $item.BackColor = [System.Drawing.Color]::FromArgb(236, 243, 252) }
                 elseif ([string]$row.Status -like 'отменено*') { $item.BackColor = [System.Drawing.Color]::FromArgb(255, 240, 224) }
                 [void]$listView.Items.Add($item)
             }
@@ -1622,7 +2115,7 @@ function Show-Gui {
     $script:Control.Pump = { [System.Windows.Forms.Application]::DoEvents() }
 
     function Invoke-UiSync {
-        param([bool]$DryRun)
+        param([bool]$DryRun, [string]$Mode = 'all')
         if ($script:Busy) { return }
         $script:Control.PauseRequested = $false
         $script:Control.CancelRequested = $false
@@ -1642,9 +2135,15 @@ function Show-Gui {
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
         $suffix = ''
         if ($DryRun) { $suffix = ' (предпросмотр)' }
+        $what = 'синхронизации'
+        if ($Mode -eq 'tracks') { $what = 'проверки новых треков' }
         try {
-            Append-UiLog ('--- Запуск синхронизации {0}{1}' -f (Get-Date).ToString('dd.MM.yyyy HH:mm:ss'), $suffix)
-            $report = Invoke-SyncSafe -Cfg $config -DryRun:$DryRun
+            Append-UiLog ('--- Запуск {0} {1}{2}' -f $what, (Get-Date).ToString('dd.MM.yyyy HH:mm:ss'), $suffix)
+            if ($Mode -eq 'tracks') {
+                $report = Invoke-SyncSafe -Cfg $config -DryRun:$DryRun -TracksOnly
+            } else {
+                $report = Invoke-SyncSafe -Cfg $config -DryRun:$DryRun
+            }
             if ($null -ne $report) {
                 Fill-ListView $report
                 $script:LastRun = $report.Finished
@@ -1667,6 +2166,10 @@ function Show-Gui {
     }
 
     $btnUpdate.Add_Click({ Invoke-UiSync ([bool]$chkDry.Checked) })
+
+    $btnTracks.Add_Click({ Invoke-UiSync ([bool]$chkDry.Checked) 'tracks' })
+
+    $toolTip.SetToolTip($btnTracks, "Проверить новые треки на сайте (data/tracks.txt), скачать их в папки треков и создать/загрузить отсутствующие сигнатуры (data/signatures.txt).`nКнопка «Обновить сейчас» делает и миксы, и треки.")
 
     $btnPause.Add_Click({
         if (-not $script:Busy) { return }
@@ -1759,6 +2262,7 @@ function Show-Gui {
     }
 
     Append-UiLog ('Папка миксов: ' + $mixesRoot)
+    Append-UiLog ('Папка треков: ' + $musicRoot + ' (' + (@(Get-ConfigValue $config 'tracks.genres' @()) -join ', ') + ')')
     Append-UiLog ('Плейлисты m3u: ' + $m3uDir)
     Append-UiLog ('Источник: ' + [string](Get-ConfigValue $config 'source.podcastDir' ''))
     Append-UiLog ('Ежедневное автообновление: ' + $dailyTime + ' (пока окно открыто) или задание Планировщика')
