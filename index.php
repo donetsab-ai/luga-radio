@@ -690,7 +690,7 @@ function h($value)
     </script>
     <script src="assets/js/ambient.js?v=20261212-season3"></script>
     <script src="assets/js/player.js?v=20261212-eqfix4"></script>
-    <script src="assets/js/app.js?v=20261227-mixcovers1"></script>
+    <script src="assets/js/app.js?v=20261227-mixreschedule1"></script>
 </body>
 </html>
 

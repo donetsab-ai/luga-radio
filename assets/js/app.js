@@ -8765,6 +8765,9 @@
         if (code === 'invalid_time') {
             return 'Choose the date and time when the mix becomes available.';
         }
+        if (code === 'not_scheduled') {
+            return 'This mix is already published, so its publication time can no longer be changed.';
+        }
         if (code === 'episode_exists') {
             return 'A mix with this file name already exists. Change the number or the extra title.';
         }
@@ -9468,7 +9471,8 @@
         for (var i = 0; i < mixes.length; i++) {
             var mix = mixes[i];
             var when = mix.activate_at ? new Date(mix.activate_at * 1000).toLocaleString() : '';
-            var statusLabel = mix.status === 'scheduled' ? 'Scheduled: ' + when : 'Active · ' + when;
+            var scheduledLabel = mix.activate_local ? mix.activate_local.replace('T', ' ') + ' (Cyprus)' : when;
+            var statusLabel = mix.status === 'scheduled' ? 'Scheduled: ' + scheduledLabel : 'Active · ' + when;
             var showLine = mix.show_title ? (mix.show_title + (mix.show_author ? ' · ' + mix.show_author : '')) : 'Unrecognised show';
             var coverUrl = mix.cover ? legacyUrl(mix.cover) : '';
             var defaultCover = showLogoUrl(mix.show_author || '');
@@ -9494,6 +9498,10 @@
                 '<form class="mix-upload-edit-form" hidden>' +
                 '<label>Episode number<input class="mix-upload-edit-number" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" value="' + escapeHtml(mix.number || '') + '"></label>' +
                 '<label>Extra title<input class="mix-upload-edit-extra" type="text" maxlength="120" value="' + escapeHtml(mix.extra || '') + '"></label>' +
+                (mix.status === 'scheduled'
+                    ? '<label>Available from (Cyprus time)<input class="mix-upload-edit-when" type="datetime-local" value="' +
+                      escapeHtml(mix.activate_local || '') + '"></label>'
+                    : '') +
                 '<div class="mix-upload-edit-actions">' +
                 '<button class="primary-button" type="submit">Save</button>' +
                 '<button class="secondary-button mix-upload-edit-cancel" type="button">Cancel</button>' +
@@ -9551,12 +9559,27 @@
                             status.textContent = 'Saving…';
                         }
                         var extraField = form.querySelector('.mix-upload-edit-extra');
-                        residentRequest('POST', '', {
+                        var whenField = form.querySelector('.mix-upload-edit-when');
+                        var payload = {
                             action: 'mix_edit',
                             name: row.getAttribute('data-name'),
                             number: numberInput ? numberInput.value.replace(/[^0-9]/g, '') : '',
                             extra: extraField ? extraField.value.trim() : ''
-                        }, function (code, data) {
+                        };
+                        if (whenField) {
+                            if (!whenField.value) {
+                                if (button) {
+                                    button.disabled = false;
+                                }
+                                if (status) {
+                                    status.className = 'form-status is-error';
+                                    status.textContent = 'Choose the date and time when the mix becomes available.';
+                                }
+                                return;
+                            }
+                            payload.activate_local = whenField.value;
+                        }
+                        residentRequest('POST', '', payload, function (code, data) {
                             if (button) {
                                 button.disabled = false;
                             }
@@ -9569,7 +9592,11 @@
                             }
                             podcastCache = null;
                             delete feedCache[legacyUrl('data/main.txt')];
-                            showToast('Mix updated: ' + data.title);
+                            if (data.queued === false) {
+                                showToast('Mix published: ' + data.title);
+                            } else {
+                                showToast('Mix updated: ' + data.title + (data.activate_local ? ' · ' + data.activate_local.replace('T', ' ') + ' (Cyprus)' : ''));
+                            }
                             loadMixUploadPanel(panel, adminSectionRequest);
                         });
                     });

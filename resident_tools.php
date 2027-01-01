@@ -223,6 +223,7 @@ function rt_list_mixes($root, $dir, $user, $level)
             'date' => (int)$queued['activate'],
             'status' => 'scheduled',
             'activate_at' => (int)$queued['activate'],
+            'activate_local' => pu_format_local_datetime((int)$queued['activate']),
             'show_author' => $show['author'],
             'show_title' => $show['title'],
             'number' => $parts['number'],
@@ -794,12 +795,51 @@ if ($action === 'mix_edit') {
         pu_write_episode_tags($episodeFile, $show['title'], $show['author'], $number, $extra,
             $showImage ? $showImage['data'] : '', $showImage ? $showImage['mime'] : 'image/jpeg');
     }
+    // A mix that is still waiting in the queue (not published yet) can be rescheduled.
+    $activateTs = 0;
+    if (isset($input['activate_at']) && (int)$input['activate_at'] > 0) {
+        $activateTs = (int)$input['activate_at'];
+    } elseif (isset($input['activate_local']) && trim((string)$input['activate_local']) !== '') {
+        $activateTs = pu_parse_local_datetime($input['activate_local']);
+        if ($activateTs <= 0) {
+            rt_respond(400, array('ok' => false, 'error' => 'invalid_time'));
+        }
+    }
+    $queuedEntry = pu_queue_entry_by_name($dir, $newName);
+    $isQueued = $queuedEntry !== false;
+    if ($activateTs > 0) {
+        if (!$isQueued) {
+            rt_respond(409, array('ok' => false, 'error' => 'not_scheduled'));
+        }
+        $scheduled = pu_queue_set_activate($dir, $newName, $activateTs);
+        if ($scheduled === 'not_found') {
+            rt_respond(409, array('ok' => false, 'error' => 'not_scheduled'));
+        }
+        if (!$scheduled) {
+            rt_respond(503, array('ok' => false, 'error' => 'storage_unavailable'));
+        }
+        // If the new time has already come, publish right away (same as listeners_sampler would do).
+        pu_process_queue($root, $dir);
+        $queuedEntry = pu_queue_entry_by_name($dir, $newName);
+        $isQueued = $queuedEntry !== false;
+    }
+    $activateAt = 0;
+    if ($isQueued && is_array($queuedEntry)) {
+        $activateAt = (int)$queuedEntry['activate'];
+    } elseif (isset($input['activate_at']) && (int)$input['activate_at'] > 0) {
+        $activateAt = (int)$input['activate_at'];
+    } elseif ($activateTs > 0) {
+        $activateAt = $activateTs;
+    }
     rt_respond(200, array(
         'ok' => true,
         'name' => $newName,
         'title' => pu_episode_title($newName),
         'number' => $number,
-        'extra' => $extra
+        'extra' => $extra,
+        'queued' => $isQueued,
+        'activate_at' => $activateAt,
+        'activate_local' => pu_format_local_datetime($activateAt)
     ));
 }
 

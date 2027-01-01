@@ -394,6 +394,23 @@ function pu_parse_local_datetime($value)
     return 0;
 }
 
+// Formats a unix timestamp as "YYYY-MM-DDTHH:MM" in Cyprus time (for datetime-local inputs).
+function pu_format_local_datetime($timestamp)
+{
+    $timestamp = (int)$timestamp;
+    if ($timestamp <= 0) {
+        return '';
+    }
+    try {
+        $tz = new DateTimeZone('Europe/Nicosia');
+    } catch (Exception $e) {
+        $tz = new DateTimeZone('UTC');
+    }
+    $dt = new DateTime('@' . $timestamp);
+    $dt->setTimezone($tz);
+    return $dt->format('Y-m-d\TH:i');
+}
+
 // --- Scheduled activation queue: data/podcast_queue.txt ---
 // Line format: activate_ts|name|username|author|show_title|created_ts
 function pu_queue_path($dataDirectory)
@@ -525,6 +542,26 @@ function pu_queue_rename($dataDirectory, $oldName, $newName)
         }
         return $rows;
     });
+}
+
+// Moves a queued (not yet published) mix to another activation time.
+// Returns true, 'not_found' (the mix is not waiting in the queue) or false (storage error).
+function pu_queue_set_activate($dataDirectory, $name, $timestamp)
+{
+    $found = false;
+    $ok = pu_queue_mutate($dataDirectory, function ($rows) use ($name, $timestamp, &$found) {
+        foreach ($rows as $index => $row) {
+            if ($row['name'] === $name) {
+                $rows[$index]['activate'] = (int)$timestamp;
+                $found = true;
+            }
+        }
+        return $rows;
+    });
+    if (!$ok) {
+        return false;
+    }
+    return $found ? true : 'not_found';
 }
 
 // --- Temporary uploads: data/podcast_uploads/<token>.mp3 + <token>.json ---

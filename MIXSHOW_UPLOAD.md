@@ -77,8 +77,15 @@ On the page the list is filtered by the **selected mixshow** in the â€œMixshowâ€
 show is remembered after publishing/editing/deleting.
 
 - **Edit** (`action=mix_edit` with `name`, `number`, `extra`): rebuilds the file name,
-  renames the mp3, the signature PNG and the comments file, updates `data/main.txt`
-  and the queue entry. Collisions return `409 episode_exists`.
+  renames the mp3, the signature PNG, the comments file and the mix cover, updates
+  `data/main.txt` and the queue entry. Collisions return `409 episode_exists`.
+  For a mix that is **still scheduled** (`status: scheduled`, i.e. waiting in
+  `data/podcast_queue.txt`) the same form has an *Available from (Cyprus time)* field:
+  `activate_local` (`YYYY-MM-DDTHH:MM`, Cyprus time) or `activate_at` (unix timestamp) moves the
+  queue entry to the new time (`pu_queue_set_activate()`), and if that time has already come the
+  mix is published immediately (`pu_process_queue()`); the response returns `queued`,
+  `activate_at` and `activate_local`. An already published mix returns `409 not_scheduled`.
+  The scheduled mixes list items now carry `activate_local` for the datetime input.
 - **Delete** (`action=mix_delete` with `name`): removes the episode from `main.txt` and the
   queue and deletes the mp3, `Waves/<title>.png`, the comments file and the mix cover.
 
