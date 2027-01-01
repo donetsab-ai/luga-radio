@@ -767,6 +767,37 @@ function lr_cover_url($names)
     return lr_logo_url();
 }
 
+// Cover uploaded for one mix/episode (img/covers/<hash>.jpg?v=<mtime>), '' when the mix
+// has no own cover and the mixshow logo is used instead.
+function lr_episode_cover_local($episode)
+{
+    require_once dirname(__FILE__) . '/track_covers.php';
+    $name = '';
+    if (isset($episode['name']) && trim((string)$episode['name']) !== '') {
+        $name = trim((string)$episode['name']);
+    } elseif (isset($episode['title']) && trim((string)$episode['title']) !== '') {
+        $name = trim((string)$episode['title']) . '.mp3';
+    }
+    if ($name === '') {
+        return '';
+    }
+    return tc_find($name, false);
+}
+
+// Absolute URL of the episode cover for og:image, falls back to the mixshow logo.
+function lr_episode_cover_url($episode)
+{
+    $local = lr_episode_cover_local($episode);
+    if ($local !== '') {
+        return LR_BASE_URL . lr_root() . ltrim($local, '/');
+    }
+    $names = array();
+    if (isset($episode['artist'])) {
+        $names[] = $episode['artist'];
+    }
+    return lr_cover_url($names);
+}
+
 function lr_page_url($page, $params = array())
 {
     $root = LR_BASE_URL . lr_root();
@@ -955,7 +986,13 @@ function lr_build_seo($page, $showAuthor, $showTitle, $mixParam, $trackParam)
         if ($show) {
             $names[] = $show['author'];
         }
-        $seo['image'] = lr_cover_url($names);
+        // A cover uploaded for this mix wins over the mixshow logo (og:image + episode page).
+        $episodeCoverLocal = lr_episode_cover_local($episode);
+        $episodeCoverUrl = $episodeCoverLocal !== ''
+            ? LR_BASE_URL . lr_root() . ltrim($episodeCoverLocal, '/')
+            : '';
+        $seo['episode_cover'] = $episodeCoverLocal;
+        $seo['image'] = $episodeCoverUrl !== '' ? $episodeCoverUrl : lr_cover_url($names);
         $seo['image_alt'] = $episode['title'];
         $seo['title'] = $episode['title'] . ' — DJ Mix';
         $description = 'Listen to ' . $episode['title'] . ', a DJ mix by ' . $episode['artist'] . ' on LUGA RADIO';

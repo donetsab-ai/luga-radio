@@ -10810,3 +10810,44 @@ a.track-page-link[aria-label] { display: block; flex: 0 0 auto; }
         margin-left: 0;
     }
 }
+
+/* ---- Mix covers in Upload Mixshow (per-episode cover, mixshow logo by default) ---- */
+.mix-upload-cover {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.mix-upload-cover-thumb {
+    width: 56px;
+    height: 56px;
+    flex: 0 0 auto;
+    border: 1px solid rgba(255, 255, 255, .12);
+    border-radius: 8px;
+    background: rgba(0, 0, 0, .4);
+    overflow: hidden;
+}
+
+.mix-upload-cover-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.mix-upload-cover-caption {
+    color: var(--color-text-muted);
+    font-size: 12px;
+}
+
+.mix-upload-row-cover {
+    grid-column: 1 / -1;
+    margin-top: 6px;
+}
+
+.mix-upload-row-cover-status {
+    color: var(--color-text-muted);
+    font-size: 12px;
+    margin: 0;
+}

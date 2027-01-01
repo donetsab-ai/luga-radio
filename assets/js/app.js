@@ -4737,6 +4737,45 @@
                 renderEpisodeCards(episodes, '');
         }
         target.innerHTML = html;
+        applyPodcastCovers(target);
+    }
+
+    // Cover of one mix: a cover uploaded for this episode wins, otherwise the mixshow logo.
+    function podcastCoverKey(name) {
+        return String(name || '').replace(/\.mp3$/i, '').trim().replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+
+    function podcastCoverUrl(episodeName, author, covers) {
+        var key = podcastCoverKey(episodeName);
+        if (key && covers && covers[key]) {
+            return covers[key];
+        }
+        return showLogoUrl(author);
+    }
+
+    // Episode cards and rows are built with the mixshow logo; once the covers manifest is
+    // loaded, the mixes that have their own cover are updated in place.
+    function applyPodcastCovers(root) {
+        if (!root) {
+            return;
+        }
+        loadLocalCovers(function (covers) {
+            if (!covers) {
+                return;
+            }
+            var buttons = root.querySelectorAll('[data-action="play-podcast"][data-track]');
+            for (var i = 0; i < buttons.length; i++) {
+                var key = podcastCoverKey(buttons[i].getAttribute('data-track') || '');
+                if (!key || !covers[key]) {
+                    continue;
+                }
+                buttons[i].setAttribute('data-cover', covers[key]);
+                var image = buttons[i].querySelector('img');
+                if (image) {
+                    image.src = covers[key];
+                }
+            }
+        });
     }
 
     function getPodcastWaveformUrl(title) {
@@ -4803,7 +4842,7 @@
         for (var i = 0; i < episodes.length; i++) {
             var episode = episodes[i];
             var artist = showName || episode.title.split(' - ')[0] || 'LUGA RADIO';
-            var cover = showLogoUrl(artist);
+            var cover = podcastCoverUrl(episode.name, artist, localCoversCache);
             var waveform = getPodcastWaveformUrl(episode.title);
             var menuId = 'podcast-actions-' + i;
             var podcastData = ' data-url="' + escapeHtml(episode.url) + '" data-title="' + escapeHtml(episode.title) +
@@ -4834,7 +4873,7 @@
         for (var i = 0; i < episodes.length; i++) {
             var episode = episodes[i];
             var artist = showName || episode.title.split(' - ')[0] || 'LUGA RADIO';
-            var cover = showLogoUrl(artist);
+            var cover = podcastCoverUrl(episode.name, artist, localCoversCache);
             var waveform = getPodcastWaveformUrl(episode.title);
             var menuId = 'mixshow-podcast-actions-' + i;
             var podcastData = ' data-url="' + escapeHtml(episode.url) + '" data-title="' + escapeHtml(episode.title) +
@@ -4964,6 +5003,7 @@
                     html += '<div class="content-card empty-state"><p>No episodes are currently available for this mixshow.</p></div>';
                 }
                 target.innerHTML = html + '</section>';
+                applyPodcastCovers(target);
             });
         });
     }
@@ -8740,6 +8780,9 @@
         if (code === 'mix_forbidden') {
             return 'This mix belongs to another mixshow.';
         }
+        if (code === 'cover_index_unavailable') {
+            return 'The cover index is unavailable on the server. Please try again a bit later.';
+        }
         return getResidentErrorMessage(data, status);
     }
 
@@ -8901,6 +8944,13 @@
             '</div>' +
             '<p class="mix-upload-preview">File name: <code class="mix-upload-name"></code></p>' +
             '<p class="admin-cover-hint mix-upload-schedule-hint"></p>' +
+            '<div class="mix-upload-cover">' +
+            '<span class="mix-upload-cover-thumb" hidden><img alt=""></span>' +
+            '<span class="mix-upload-cover-caption">Cover: the mixshow logo is used by default. You can attach a separate cover for this mix.</span>' +
+            '<label class="secondary-button admin-avatar-label">Change cover<input class="mix-upload-cover-file" type="file" accept="image/jpeg,image/png,image/gif" hidden></label>' +
+            '<button class="secondary-button mix-upload-cover-paste" type="button">Paste cover</button>' +
+            '<button class="admin-danger-button mix-upload-cover-remove" type="button" hidden>Remove cover</button>' +
+            '</div>' +
             '<div class="mix-upload-apply-row">' +
             '<button class="primary-button mix-upload-apply" type="button" disabled>Publish mix</button>' +
             '<button class="secondary-button mix-upload-reset" type="button">Choose another file</button>' +
@@ -8959,6 +9009,7 @@
         if (fileName) {
             fileName.textContent = '';
         }
+        applyMixUploadCover(panel, '');
     }
 
     function cancelMixUploadFile(panel) {
@@ -8977,6 +9028,7 @@
         }
         details.hidden = false;
         mixUploadRefreshShowFields(panel);
+        applyMixUploadCover(panel, (mixUploadState.info && mixUploadState.info.cover) || '');
         var applyBtn = panel.querySelector('.mix-upload-apply');
         if (applyBtn) {
             applyBtn.disabled = false;
@@ -8990,6 +9042,69 @@
         if (numberInput) {
             numberInput.focus();
         }
+    }
+
+    // Cover of the mix that is still in the upload form: shown instead of the mixshow logo.
+    function applyMixUploadCover(panel, coverUrl) {
+        var thumb = panel.querySelector('.mix-upload-cover-thumb');
+        var image = thumb ? thumb.querySelector('img') : null;
+        var caption = panel.querySelector('.mix-upload-cover-caption');
+        var removeBtn = panel.querySelector('.mix-upload-cover-remove');
+        var hasCover = !!coverUrl;
+        if (thumb && image) {
+            if (hasCover) {
+                image.src = legacyUrl(coverUrl) + '&t=' + new Date().getTime();
+                thumb.hidden = false;
+            } else {
+                image.removeAttribute('src');
+                thumb.hidden = true;
+            }
+        }
+        if (caption) {
+            caption.textContent = hasCover
+                ? 'Own cover attached to this mix (instead of the mixshow logo).'
+                : 'Cover: the mixshow logo is used by default. You can attach a separate cover for this mix.';
+        }
+        if (removeBtn) {
+            removeBtn.hidden = !hasCover;
+        }
+        if (mixUploadState.info) {
+            mixUploadState.info.cover = coverUrl || '';
+        }
+    }
+
+    function openMixUploadCoverEditor(panel, image) {
+        var status = panel.querySelector('.mix-upload-apply-status');
+        var token = mixUploadState.token || '';
+        openShowLogoEditor(token, image, status, '', {
+            title: 'Edit mix cover',
+            hint: 'The cover is saved as a square 600×600 JPEG and is used for this mix instead of the mixshow logo.',
+            saveLabel: 'Save cover',
+            upload: function (blob, uploadStatus, done) {
+                var formData = new FormData();
+                formData.append('avatar', blob, 'cover.jpg');
+                request('POST', rootUrl('resident_tools.php?action=mix_upload_cover&token=' + encodeURIComponent(token)), formData, {
+                    Authorization: 'Bearer ' + getToken()
+                }, function (code, responseText) {
+                    var data = null;
+                    try { data = JSON.parse(responseText); } catch (error) { data = null; }
+                    if (code < 200 || code >= 300 || !data || !data.ok) {
+                        if (uploadStatus) {
+                            uploadStatus.textContent = getMixUploadErrorMessage(data, code);
+                        }
+                        done(false);
+                        return;
+                    }
+                    applyMixUploadCover(panel, data.cover || '');
+                    resetLocalCovers();
+                    if (uploadStatus) {
+                        uploadStatus.textContent = '';
+                    }
+                    showToast('Cover saved for this mix.');
+                    done(true);
+                });
+            }
+        });
     }
 
     function mixUploadRandomToken() {
@@ -9244,6 +9359,7 @@
                 resetMixUploadForm(panel);
             });
         }
+        bindMixUploadCover(panel);
         var deleteFileBtn = panel.querySelector('.mix-upload-delete-file');
         if (deleteFileBtn) {
             deleteFileBtn.addEventListener('click', function () {
@@ -9255,6 +9371,82 @@
                     return;
                 }
                 cancelMixUploadFile(panel);
+            });
+        }
+    }
+
+    // Cover actions for the mix that is still in the form (before publishing).
+    function bindMixUploadCover(panel) {
+        var status = panel.querySelector('.mix-upload-apply-status');
+        function needFile() {
+            if (mixUploadState.token) {
+                return true;
+            }
+            if (status) {
+                status.className = 'form-status is-error mix-upload-apply-status';
+                status.textContent = 'Upload the MP3 file first.';
+            }
+            return false;
+        }
+        var coverFile = panel.querySelector('.mix-upload-cover-file');
+        if (coverFile) {
+            coverFile.addEventListener('change', function () {
+                var input = this;
+                var file = input.files && input.files.length ? input.files[0] : null;
+                input.value = '';
+                if (!file || !needFile()) {
+                    return;
+                }
+                if (!/^image\/(jpeg|png|gif)$/.test(file.type) || file.size > 10485760) {
+                    if (status) {
+                        status.className = 'form-status is-error mix-upload-apply-status';
+                        status.textContent = 'Use a JPEG, PNG or GIF under 10 MB.';
+                    }
+                    return;
+                }
+                loadShowLogoImageFromBlob(file, status, function (image) {
+                    openMixUploadCoverEditor(panel, image);
+                });
+            });
+        }
+        var pasteBtn = panel.querySelector('.mix-upload-cover-paste');
+        if (pasteBtn) {
+            pasteBtn.addEventListener('click', function () {
+                if (!needFile()) {
+                    return;
+                }
+                if (status) {
+                    status.textContent = 'Reading the clipboard…';
+                }
+                readClipboardImage(function (blob) {
+                    loadShowLogoImageFromBlob(blob, status, function (image) {
+                        openMixUploadCoverEditor(panel, image);
+                    });
+                }, function (message) {
+                    if (status) {
+                        status.textContent = message;
+                    }
+                });
+            });
+        }
+        var removeBtn = panel.querySelector('.mix-upload-cover-remove');
+        if (removeBtn) {
+            removeBtn.addEventListener('click', function () {
+                var token = mixUploadState.token;
+                if (!token || !window.confirm('Remove the cover of this mix?')) {
+                    return;
+                }
+                residentRequest('POST', '', { action: 'mix_cover_delete', token: token }, function (code, data) {
+                    if (code < 200 || code >= 300 || !data || !data.ok) {
+                        if (status) {
+                            status.textContent = getMixUploadErrorMessage(data, code);
+                        }
+                        return;
+                    }
+                    applyMixUploadCover(panel, '');
+                    resetLocalCovers();
+                    showToast('Cover removed. The mixshow logo is used again.');
+                });
             });
         }
     }
@@ -9278,11 +9470,22 @@
             var when = mix.activate_at ? new Date(mix.activate_at * 1000).toLocaleString() : '';
             var statusLabel = mix.status === 'scheduled' ? 'Scheduled: ' + when : 'Active · ' + when;
             var showLine = mix.show_title ? (mix.show_title + (mix.show_author ? ' · ' + mix.show_author : '')) : 'Unrecognised show';
+            var coverUrl = mix.cover ? legacyUrl(mix.cover) : '';
+            var defaultCover = showLogoUrl(mix.show_author || '');
             html += '<article class="mix-upload-row" data-name="' + escapeHtml(mix.name) + '">' +
                 '<div class="mix-upload-row-main">' +
                 '<strong title="' + escapeHtml(mix.name) + '">' + escapeHtml(mix.title) + '</strong>' +
                 '<small>' + escapeHtml(showLine) + ' · <span class="mix-upload-status-badge' + (mix.status === 'scheduled' ? ' is-scheduled' : '') + '">' +
                 escapeHtml(statusLabel) + '</span>' + (mix.likes ? ' · ♥ ' + (parseInt(mix.likes, 10) || 0) : '') + '</small>' +
+                '<div class="mix-upload-cover mix-upload-row-cover">' +
+                '<span class="mix-upload-cover-thumb" data-default="' + escapeHtml(defaultCover) + '">' +
+                '<img src="' + escapeHtml(coverUrl || defaultCover) + '" alt="" loading="lazy"></span>' +
+                '<span class="mix-upload-cover-caption">' + (coverUrl ? 'Own cover' : 'Mixshow logo (default)') + '</span>' +
+                '<label class="secondary-button admin-avatar-label">Change cover<input type="file" class="mix-upload-row-cover-file" accept="image/jpeg,image/png,image/gif" hidden></label>' +
+                '<button class="secondary-button mix-upload-row-cover-paste" type="button">Paste cover</button>' +
+                '<button class="admin-danger-button mix-upload-row-cover-remove" type="button"' + (coverUrl ? '' : ' hidden') + '>Remove cover</button>' +
+                '<small class="mix-upload-row-cover-status" role="status"></small>' +
+                '</div>' +
                 '</div>' +
                 '<div class="mix-upload-row-actions">' +
                 '<button class="secondary-button mix-upload-edit-toggle" type="button">Edit</button>' +
@@ -9312,6 +9515,7 @@
                 var cancel = row.querySelector('.mix-upload-edit-cancel');
                 var deleteBtn = row.querySelector('.mix-upload-delete');
                 var numberInput = row.querySelector('.mix-upload-edit-number');
+                bindMixUploadRowCover(row);
                 if (toggle && form) {
                     toggle.addEventListener('click', function () {
                         form.hidden = !form.hidden;
@@ -9399,6 +9603,120 @@
                     });
                 }
             })(rows[i]);
+        }
+    }
+
+    // Cover of one already published mix: change / paste / remove (falls back to the mixshow logo).
+    function bindMixUploadRowCover(row) {
+        var name = row.getAttribute('data-name') || '';
+        var status = row.querySelector('.mix-upload-row-cover-status');
+        var thumb = row.querySelector('.mix-upload-cover-thumb');
+        var image = thumb ? thumb.querySelector('img') : null;
+        var caption = row.querySelector('.mix-upload-cover-caption');
+        var removeBtn = row.querySelector('.mix-upload-row-cover-remove');
+        var defaultCover = thumb ? (thumb.getAttribute('data-default') || '') : '';
+
+        function applyRowCover(coverUrl) {
+            var hasCover = !!coverUrl;
+            if (thumb && image) {
+                image.src = hasCover ? (legacyUrl(coverUrl) + '&t=' + new Date().getTime()) : defaultCover;
+                thumb.setAttribute('data-cover', hasCover ? legacyUrl(coverUrl) : '');
+            }
+            if (caption) {
+                caption.textContent = hasCover ? 'Own cover' : 'Mixshow logo (default)';
+            }
+            if (removeBtn) {
+                removeBtn.hidden = !hasCover;
+            }
+        }
+
+        function uploadRowCover(file) {
+            loadShowLogoImageFromBlob(file, status, function (picked) {
+                openShowLogoEditor(name, picked, status, '', {
+                    title: 'Edit mix cover',
+                    hint: 'The cover is saved as a square 600×600 JPEG and is used for this mix instead of the mixshow logo.',
+                    saveLabel: 'Save cover',
+                    upload: function (blob, uploadStatus, done) {
+                        var formData = new FormData();
+                        formData.append('avatar', blob, 'cover.jpg');
+                        request('POST', rootUrl('resident_tools.php?action=mix_cover&name=' + encodeURIComponent(name)), formData, {
+                            Authorization: 'Bearer ' + getToken()
+                        }, function (code, responseText) {
+                            var data = null;
+                            try { data = JSON.parse(responseText); } catch (error) { data = null; }
+                            if (code < 200 || code >= 300 || !data || !data.ok) {
+                                if (uploadStatus) {
+                                    uploadStatus.textContent = getMixUploadErrorMessage(data, code);
+                                }
+                                done(false);
+                                return;
+                            }
+                            applyRowCover(data.cover || '');
+                            resetLocalCovers();
+                            if (uploadStatus) {
+                                uploadStatus.textContent = '';
+                            }
+                            showToast('Cover saved for this mix.');
+                            done(true);
+                        });
+                    }
+                });
+            });
+        }
+
+        var fileInput = row.querySelector('.mix-upload-row-cover-file');
+        if (fileInput) {
+            fileInput.addEventListener('change', function () {
+                var input = this;
+                var file = input.files && input.files.length ? input.files[0] : null;
+                input.value = '';
+                if (!file) {
+                    return;
+                }
+                if (!/^image\/(jpeg|png|gif)$/.test(file.type) || file.size > 10485760) {
+                    if (status) {
+                        status.textContent = 'Use a JPEG, PNG or GIF under 10 MB.';
+                    }
+                    return;
+                }
+                uploadRowCover(file);
+            });
+        }
+        var pasteBtn = row.querySelector('.mix-upload-row-cover-paste');
+        if (pasteBtn) {
+            pasteBtn.addEventListener('click', function () {
+                if (status) {
+                    status.textContent = 'Reading the clipboard…';
+                }
+                readClipboardImage(function (blob) {
+                    uploadRowCover(blob);
+                }, function (message) {
+                    if (status) {
+                        status.textContent = message;
+                    }
+                });
+            });
+        }
+        if (removeBtn) {
+            removeBtn.addEventListener('click', function () {
+                if (!window.confirm('Remove the cover of this mix? The mixshow logo will be used again.')) {
+                    return;
+                }
+                residentRequest('POST', '', { action: 'mix_cover_delete', name: name }, function (code, data) {
+                    if (code < 200 || code >= 300 || !data || !data.ok) {
+                        if (status) {
+                            status.textContent = getMixUploadErrorMessage(data, code);
+                        }
+                        return;
+                    }
+                    applyRowCover('');
+                    resetLocalCovers();
+                    if (status) {
+                        status.textContent = '';
+                    }
+                    showToast('Cover removed. The mixshow logo is used again.');
+                });
+            });
         }
     }
 

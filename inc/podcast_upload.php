@@ -3,6 +3,7 @@
 // Compatible with PHP 5.3. Files: mp3_lradio/main/podcast/<episode>.mp3, signatures in podcast/Waves/.
 require_once dirname(__FILE__) . '/seo.php';
 require_once dirname(__FILE__) . '/resident_dj.php';
+require_once dirname(__FILE__) . '/track_covers.php';
 
 function pu_root($documentRoot)
 {
@@ -604,10 +605,121 @@ function pu_cleanup_temp_uploads($dataDirectory, $ageSeconds = 86400)
             continue;
         }
         $file = $dir . '/' . $entry;
-        if (is_file($file) && (int)@filemtime($file) < $limit) {
-            @unlink($file);
+        if (!is_file($file) || (int)@filemtime($file) >= $limit) {
+            continue;
+        }
+        if (preg_match('/^[a-f0-9]{32}\.json$/i', $entry)) {
+            // A cover attached to an abandoned upload is dropped together with it.
+            $meta = json_decode((string)@file_get_contents($file), true);
+            if (is_array($meta) && isset($meta['cover_key']) && strpos($meta['cover_key'], 'mixupload:') === 0) {
+                pu_delete_cover_key(isset($_SERVER['DOCUMENT_ROOT']) ? $_SERVER['DOCUMENT_ROOT'] : '', $meta['cover_key']);
+            }
+        }
+        @unlink($file);
+    }
+}
+
+// --- Per-mix covers ----------------------------------------------------------------
+// A mix can have its own cover: img/covers/<md5 of key>.jpg + the shared index
+// data/track_covers.txt (the key is the episode name without .mp3, normalised like tc_key()).
+// The public manifest track_covers.php exposes these covers to the site the same way.
+
+function pu_cover_key($episodeName)
+{
+    return tc_key($episodeName);
+}
+
+// Key used while the mix is still in the upload form; moved to the episode key on publish.
+function pu_upload_cover_key($token)
+{
+    return 'mixupload:' . trim((string)$token);
+}
+
+// URL of the cover attached to one mix, or '' when the mix uses the mixshow logo.
+function pu_cover_url($documentRoot, $episodeName)
+{
+    if (trim((string)$episodeName) === '') {
+        return '';
+    }
+    tc_set_document_root(pu_root($documentRoot));
+    return tc_find($episodeName, false);
+}
+
+// Moves a stored cover to another key (rename of a mix, publish of an uploaded mix).
+function pu_rekey_cover($documentRoot, $oldKey, $newKey)
+{
+    $oldKey = trim((string)$oldKey);
+    $newKey = trim((string)$newKey);
+    if ($oldKey === '' || $newKey === '' || $oldKey === $newKey) {
+        return true;
+    }
+    tc_set_document_root(pu_root($documentRoot));
+    $dir = tc_directory();
+    $oldHash = md5($oldKey);
+    $newHash = md5($newKey);
+    $oldFile = $dir . '/' . $oldHash . '.jpg';
+    $newFile = $dir . '/' . $newHash . '.jpg';
+    if (is_file($oldFile)) {
+        if (!@rename($oldFile, $newFile)) {
+            if (!@copy($oldFile, $newFile)) {
+                return false;
+            }
+            @unlink($oldFile);
         }
     }
+    tc_index_remove_hash($oldHash);
+    if (is_file($newFile)) {
+        tc_index_update($newKey, true);
+    }
+    return true;
+}
+
+function pu_delete_cover_key($documentRoot, $key)
+{
+    $key = trim((string)$key);
+    if ($key === '') {
+        return;
+    }
+    tc_set_document_root(pu_root($documentRoot));
+    $hash = md5($key);
+    $file = tc_directory() . '/' . $hash . '.jpg';
+    if (is_file($file)) {
+        @unlink($file);
+    }
+    tc_index_remove_hash($hash);
+}
+
+function pu_delete_episode_cover($documentRoot, $episodeName)
+{
+    $key = pu_cover_key($episodeName);
+    if ($key === '') {
+        return;
+    }
+    pu_delete_cover_key($documentRoot, $key);
+}
+
+// Bytes of a stored cover (img/covers/<md5 key>.jpg) for embedding into ID3 tags.
+// Returns array('data' => bytes, 'mime' => 'image/jpeg') or false.
+function pu_cover_image_data($documentRoot, $key)
+{
+    $key = trim((string)$key);
+    if ($key === '') {
+        return false;
+    }
+    tc_set_document_root(pu_root($documentRoot));
+    $file = tc_directory() . '/' . md5($key) . '.jpg';
+    if (!is_file($file) || !is_readable($file)) {
+        return false;
+    }
+    $size = (int)@filesize($file);
+    if ($size <= 0 || $size > 2097152) {
+        return false;
+    }
+    $data = @file_get_contents($file);
+    if (!is_string($data) || $data === '') {
+        return false;
+    }
+    return array('data' => $data, 'mime' => 'image/jpeg');
 }
 
 // --- main.txt (data/main.txt: name|likes|date||removed) ---
@@ -833,6 +945,8 @@ function pu_delete_episode($documentRoot, $dataDirectory, $name)
     if (is_file($comments)) {
         @unlink($comments);
     }
+    // The cover attached to this mix is removed together with its file.
+    pu_delete_episode_cover($documentRoot, $name);
     return $ok;
 }
 
@@ -871,6 +985,8 @@ function pu_rename_episode($documentRoot, $dataDirectory, $oldName, $newName)
     if (is_file($oldComments)) {
         @rename($oldComments, pu_comment_file($dataDirectory, $newName));
     }
+    // The cover follows the renamed mix (its key is the episode name).
+    pu_rekey_cover($documentRoot, pu_cover_key($oldName), pu_cover_key($newName));
     return true;
 }
 

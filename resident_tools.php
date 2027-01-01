@@ -100,6 +100,21 @@ function rt_upload_limit_bytes()
 
 $root = rd_document_root();
 
+// Track/episode covers live in <docroot>/img/covers + <docroot>/data/track_covers.txt.
+tc_set_document_root($root);
+
+// HTTP status for the error codes returned by rd_save_uploaded_square_jpeg().
+function rt_cover_error_status($code)
+{
+    if ($code === 'upload_failed' || $code === 'invalid_image') {
+        return 400;
+    }
+    if ($code === 'unsupported_image_format') {
+        return 415;
+    }
+    return 503;
+}
+
 function rt_mix_shows_for_user($user, $level, $dir)
 {
     $shows = array();
@@ -183,6 +198,7 @@ function rt_list_mixes($root, $dir, $user, $level)
             'show_title' => $show['title'],
             'number' => $parts['number'],
             'extra' => $parts['extra'],
+            'cover' => pu_cover_url($root, $name),
             'file_exists' => is_file(pu_podcast_dir($root) . '/' . $name)
         );
     }
@@ -211,6 +227,7 @@ function rt_list_mixes($root, $dir, $user, $level)
             'show_title' => $show['title'],
             'number' => $parts['number'],
             'extra' => $parts['extra'],
+            'cover' => pu_cover_url($root, $name),
             'file_exists' => is_file(pu_podcast_dir($root) . '/' . $name)
         );
     }
@@ -531,6 +548,66 @@ if ($uploadAction === 'mix_upload_chunk') {
     ));
 }
 
+// Cover for a mix that is still in the upload form (multipart field "avatar"):
+// POST resident_tools.php?action=mix_upload_cover&token=<token>
+// Stored under a temporary key, moved to the episode name when the mix is published.
+if ($uploadAction === 'mix_upload_cover') {
+    if ($level !== 1 && !rd_user_shows($user, $dir)) {
+        rt_respond(403, array('ok' => false, 'error' => 'no_bound_show'));
+    }
+    $token = isset($_GET['token']) ? trim((string)$_GET['token']) : '';
+    if (!pu_valid_token($token)) {
+        rt_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+    }
+    $meta = pu_upload_read_meta($dir, $token);
+    if (!$meta) {
+        rt_respond(404, array('ok' => false, 'error' => 'upload_not_found'));
+    }
+    if ($level !== 1 && strtolower(trim($meta['user'])) !== strtolower(trim($user))) {
+        rt_respond(403, array('ok' => false, 'error' => 'upload_forbidden'));
+    }
+    $key = pu_upload_cover_key($token);
+    $coversDir = tc_directory($root);
+    $saved = rd_save_uploaded_square_jpeg($coversDir, md5($key), 600);
+    if ($saved !== true) {
+        rt_respond(rt_cover_error_status($saved), array('ok' => false, 'error' => $saved));
+    }
+    if (!tc_index_update($key, true)) {
+        rt_respond(503, array('ok' => false, 'error' => 'cover_index_unavailable'));
+    }
+    $meta['cover_key'] = $key;
+    pu_upload_write_meta($dir, $token, $meta);
+    $mtime = (int)@filemtime($coversDir . '/' . md5($key) . '.jpg');
+    rt_respond(200, array('ok' => true, 'cover' => tc_url($key, $mtime, false), 'cover_key' => $key));
+}
+
+// Cover for an already published mix (multipart field "avatar"):
+// POST resident_tools.php?action=mix_cover&name=<episode.mp3>
+if ($uploadAction === 'mix_cover') {
+    $name = isset($_GET['name']) ? trim((string)$_GET['name']) : '';
+    if ($name === '' || !preg_match('/\.mp3$/i', $name)) {
+        rt_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+    }
+    $boundShows = rt_mix_shows_for_user($user, $level, $dir);
+    if (!rt_mix_authorized($dir, $user, $level, $name, $boundShows)) {
+        rt_respond(403, array('ok' => false, 'error' => 'mix_forbidden'));
+    }
+    $key = pu_cover_key($name);
+    if ($key === '') {
+        rt_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+    }
+    $coversDir = tc_directory($root);
+    $saved = rd_save_uploaded_square_jpeg($coversDir, md5($key), 600);
+    if ($saved !== true) {
+        rt_respond(rt_cover_error_status($saved), array('ok' => false, 'error' => $saved));
+    }
+    if (!tc_index_update($key, true)) {
+        rt_respond(503, array('ok' => false, 'error' => 'cover_index_unavailable'));
+    }
+    $mtime = (int)@filemtime($coversDir . '/' . md5($key) . '.jpg');
+    rt_respond(200, array('ok' => true, 'cover' => tc_url($key, $mtime, false)));
+}
+
 $raw = file_get_contents('php://input');
 $input = json_decode($raw, true);
 if (!is_array($input)) {
@@ -632,10 +709,21 @@ if ($action === 'mix_apply') {
     if (!$moved) {
         rt_respond(503, array('ok' => false, 'error' => 'storage_unavailable'));
     }
+    // The cover chosen in the form becomes the cover of the new mix (key = episode name).
+    if (isset($meta['cover_key']) && $meta['cover_key'] !== '') {
+        pu_rekey_cover($root, $meta['cover_key'], pu_cover_key($newName));
+    }
     // ID3v2 + ID3v1: Title = show + number + extra, Artist = author, Year = current year,
     // Publisher = Lugaradio, URL = www.lradio.in.
     @set_time_limit(120);
-    $showImage = pu_show_logo_image($root, $show['author']);
+    // Cover for the ID3 APIC frame: the mix's own cover wins, otherwise the mixshow logo.
+    $showImage = false;
+    if (isset($meta['cover_key']) && $meta['cover_key'] !== '') {
+        $showImage = pu_cover_image_data($root, pu_cover_key($newName));
+    }
+    if (!$showImage) {
+        $showImage = pu_show_logo_image($root, $show['author']);
+    }
     $tagged = pu_write_episode_tags($target, $show['title'], $show['author'], $number, $extra,
         $showImage ? $showImage['data'] : '', $showImage ? $showImage['mime'] : 'image/jpeg');
     pu_queue_add($dir, array(
@@ -698,7 +786,11 @@ if ($action === 'mix_edit') {
     $episodeFile = pu_podcast_dir($root) . '/' . $newName;
     if (is_file($episodeFile)) {
         @set_time_limit(120);
-        $showImage = pu_show_logo_image($root, $show['author']);
+        // Cover for ID3: the mix's own cover if it has one, otherwise the mixshow logo.
+        $showImage = pu_cover_image_data($root, pu_cover_key($newName));
+        if (!$showImage) {
+            $showImage = pu_show_logo_image($root, $show['author']);
+        }
         pu_write_episode_tags($episodeFile, $show['title'], $show['author'], $number, $extra,
             $showImage ? $showImage['data'] : '', $showImage ? $showImage['mime'] : 'image/jpeg');
     }
@@ -741,6 +833,42 @@ if ($action === 'mix_cancel_upload') {
     if (is_file($partPath)) {
         @unlink($partPath);
     }
+    // The temporary cover of this upload goes away with it.
+    if ($meta && isset($meta['cover_key']) && strpos($meta['cover_key'], 'mixupload:') === 0) {
+        pu_delete_cover_key($root, $meta['cover_key']);
+    }
+    rt_respond(200, array('ok' => true));
+}
+
+// Removes the cover of a mix: a published mix ("name") or a mix still in the upload form ("token").
+if ($action === 'mix_cover_delete') {
+    $token = isset($input['token']) ? trim((string)$input['token']) : '';
+    if ($token !== '') {
+        if (!pu_valid_token($token)) {
+            rt_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+        }
+        $meta = pu_upload_read_meta($dir, $token);
+        if (!$meta) {
+            rt_respond(404, array('ok' => false, 'error' => 'upload_not_found'));
+        }
+        if ($level !== 1 && strtolower(trim($meta['user'])) !== strtolower(trim($user))) {
+            rt_respond(403, array('ok' => false, 'error' => 'upload_forbidden'));
+        }
+        $key = isset($meta['cover_key']) && $meta['cover_key'] !== '' ? $meta['cover_key'] : pu_upload_cover_key($token);
+        pu_delete_cover_key($root, $key);
+        $meta['cover_key'] = '';
+        pu_upload_write_meta($dir, $token, $meta);
+        rt_respond(200, array('ok' => true));
+    }
+    $name = isset($input['name']) ? trim((string)$input['name']) : '';
+    if ($name === '' || !preg_match('/\.mp3$/i', $name)) {
+        rt_respond(400, array('ok' => false, 'error' => 'invalid_request'));
+    }
+    $boundShows = rt_mix_shows_for_user($user, $level, $dir);
+    if (!rt_mix_authorized($dir, $user, $level, $name, $boundShows)) {
+        rt_respond(403, array('ok' => false, 'error' => 'mix_forbidden'));
+    }
+    pu_delete_episode_cover($root, $name);
     rt_respond(200, array('ok' => true));
 }
 

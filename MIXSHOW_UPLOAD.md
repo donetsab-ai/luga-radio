@@ -80,7 +80,36 @@ show is remembered after publishing/editing/deleting.
   renames the mp3, the signature PNG and the comments file, updates `data/main.txt`
   and the queue entry. Collisions return `409 episode_exists`.
 - **Delete** (`action=mix_delete` with `name`): removes the episode from `main.txt` and the
-  queue and deletes the mp3, `Waves/<title>.png` and the comments file.
+  queue and deletes the mp3, `Waves/<title>.png`, the comments file and the mix cover.
+
+## Covers of mixes
+
+Every mix can have its own cover; without one the **mixshow logo** (`img/shows/<author>.jpg`)
+from the Air Schedule is used, exactly as before.
+
+- Storage: `img/covers/<md5 of key>.jpg` (600×600 JPEG) + the shared index
+  `data/track_covers.txt`; the key is the episode file name without `.mp3`, normalised like
+  `tc_key()` (`DJ Grom - CLUB ATMO 128` → `dj grom - club atmo 128`). The public manifest
+  `track_covers.php` therefore exposes mix covers to the site automatically.
+- **Before publishing** (Step 2 of the upload form): buttons *Change cover* / *Paste cover* /
+  *Remove cover*; the image is cropped in the shared square editor and sent to
+  `POST resident_tools.php?action=mix_upload_cover&token=<token>` (multipart `avatar`).
+  It is stored under the temporary key `mixupload:<token>` and moved to the episode key on
+  publish (`pu_rekey_cover()`), so the number/extra title can still be changed freely.
+  Cancelling the upload deletes the temporary cover.
+- **For a published mix**: the same buttons in every row of the mixes list
+  (`POST resident_tools.php?action=mix_cover&name=<episode.mp3>`).
+- **Remove**: `POST {action:"mix_cover_delete", name}` (or `token` for the upload form) —
+  the file and the index row are deleted and the mixshow logo is used again.
+- Renaming a mix (Edit) moves the cover to the new key; deleting a mix (Delete, the 5-mix
+  limit or `Update podcast` cleanup) removes it; abandoned upload covers are cleaned up with
+  the temporary files after 24 h.
+- ID3 `APIC` uses the mix cover when it exists, otherwise the mixshow logo
+  (`pu_cover_image_data()` → `pu_show_logo_image()`).
+- Site: episode cards, mixshow episode rows, the episode page (`index.php`) and the share
+  image (`og:image`, `lr_episode_cover_local()` / `lr_episode_cover_url()` in `inc/seo.php`)
+  use `podcastCoverUrl()` / `applyPodcastCovers()` — a cover uploaded for the mix wins, the
+  mixshow logo is the fallback.
 
 ## Files
 
