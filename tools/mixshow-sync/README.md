@@ -155,12 +155,16 @@ var idx : Integer;
 var line : String;
 var dow : String;
 var hm : String;
+var hmPrev : String;
 var cueFile : String;
+var waitSec : Integer;
+var ssStr : String;
 
 PAL.Loop := True;
 cueFile := 'C:\SAM\Mixes\Pal\cue.txt';
 dow := IntToStr(DayOfWeek(Now));
 hm := FormatDateTime('hh:nn', Now);
+hmPrev := FormatDateTime('hh:nn', Now - (1 / 1440));
 if FileExists(cueFile) then
 begin
   SL := TStringList.Create;
@@ -169,16 +173,32 @@ begin
   begin
     line := SL.Strings[idx];
     if (Length(line) > 9) and (Copy(line, 1, 1) <> '#') then
-      if (Copy(line, 1, 1) = dow) and (Copy(line, 3, 5) = hm) then
-      begin
-        Queue.AddList(Copy(line, 9, Length(line)), ipTop);
-        ActivePlayer.FadeToNext;
-      end;
+      if (Copy(line, 1, 1) = dow) then
+        if (Copy(line, 3, 5) = hm) or (Copy(line, 3, 5) = hmPrev) then
+        begin
+          Queue.AddList(Copy(line, 9, Length(line)), ipTop);
+          ActivePlayer.FadeToNext;
+          PAL.WaitForTime('+00:02:05');
+        end;
   end;
   SL.Free;
 end;
-PAL.WaitForTime('+00:01:00');
+waitSec := 60 - StrToInt(FormatDateTime('ss', Now));
+if waitSec > 59 then waitSec := 59;
+if waitSec < 1 then waitSec := 1;
+ssStr := IntToStr(waitSec);
+if Length(ssStr) < 2 then ssStr := '0' + ssStr;
+PAL.WaitForTime('+00:00:' + ssStr);
 ```
+
+Как это работает:
+
+- проверка **выровнена по началу минуты**: в конце каждого прохода скрипт ждёт до границы
+  следующей минуты (`60 - секунда`), поэтому дрейфа нет и тик попадает в `HH:MM:00…:02`;
+- совпадение времени принимается **за текущую ИЛИ предыдущую минуту** (`hm` / `hmPrev`) —
+  если тик был пропущен (SAM занят, пауза), блок всё равно запустится;
+- после срабатывания скрипт ждёт `2:05` — чтобы тот же cue не поставился в очередь дважды
+  (следующий тик будет уже за пределами окна).
 
 `ActivePlayer.FadeToNext;` сразу переключает эфир на поставленный блок (не ждём конца текущего
 трека). Если нужно, чтобы блок начинался после текущего трека — `"pal": { "fadeToNext": false }`.
