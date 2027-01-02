@@ -85,6 +85,12 @@ function New-DefaultConfig {
         schedule = [ordered]@{
             useRotation = $true
         }
+        pal      = [ordered]@{
+            enabled       = $true
+            file          = ''
+            linksDir      = ''
+            queuePosition = 'ipTop'
+        }
         tracks   = [ordered]@{
             enabled   = $true
             musicRoot = 'D:\SAM'
@@ -869,6 +875,215 @@ function Resolve-DayFolder {
 # Waveform signatures (Waves/<episode>.png) generated with FFmpeg
 # ---------------------------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------------------------
+# PAL: schedule the mixshows in SAM without SAM Events
+#   - the "current" folder keeps stable links (hardlinks) "Author - Show.mp3" to the latest
+#     episode, so the PAL script never has to change when a new episode arrives;
+#   - mixsync-schedule.pal waits for every show time of the site Air Schedule and queues the
+#     link with Queue.AddFile; PAL.Loop keeps it running.
+# ---------------------------------------------------------------------------------------------
+
+function Get-PalLinksDir {
+    param($Cfg)
+    $dir = [string](Get-ConfigValue $Cfg 'pal.linksDir' '')
+    if ($dir -ne '') { return $dir }
+    $mixesRoot = [string](Get-ConfigValue $Cfg 'target.mixesRoot' 'C:\SAM\Mixes')
+    return [System.IO.Path]::Combine([System.IO.Path]::Combine($mixesRoot, 'Pal'), 'current')
+}
+
+function Get-PalFilePath {
+    param($Cfg)
+    $file = [string](Get-ConfigValue $Cfg 'pal.file' '')
+    if ($file -ne '') { return $file }
+    $mixesRoot = [string](Get-ConfigValue $Cfg 'target.mixesRoot' 'C:\SAM\Mixes')
+    return [System.IO.Path]::Combine([System.IO.Path]::Combine([System.IO.Path]::Combine($mixesRoot, 'Pal')), 'mixsync-schedule.pal')
+}
+
+# Stable file name of a show: "Author - Show title.mp3" (no episode number).
+function Get-PalLinkName {
+    param($Show)
+    $name = (([string]$Show.Author).Trim() + ' - ' + ([string]$Show.Title).Trim()).Trim(' ', '-')
+    $name = $name -replace '[\\/:*?"<>|]', ' '
+    $name = ($name -replace '\s+', ' ').Trim()
+    if ($name -eq '') { $name = 'mix' }
+    return $name + '.mp3'
+}
+
+# "21:00" / "9:05" -> "09:05"; '' when the value is not a valid time.
+function ConvertTo-PalTime {
+    param([string]$TimeText)
+    if ($TimeText -match '^\s*(\d{1,2}):(\d{2})\s*$') {
+        $hour = [int]$Matches[1]
+        $minute = [int]$Matches[2]
+        if ($hour -ge 0 -and $hour -le 23 -and $minute -ge 0 -and $minute -le 59) {
+            return ('{0:00}:{1:00}' -f $hour, $minute)
+        }
+    }
+    return ''
+}
+
+# Entries for the PAL script: every show of the Air Schedule (any active week) with the stable
+# link path of its latest episode. Returns objects: Day, Time, DayFolder, ShowName, LinkPath,
+# TargetPath.
+function Get-PalEntries {
+    param($Cfg, $Shows, $UniqueShows, $Episodes)
+    $entries = New-Object System.Collections.ArrayList
+    if (-not [bool](Get-ConfigValue $Cfg 'pal.enabled' $true)) { return $entries }
+    $mixesRoot = [string](Get-ConfigValue $Cfg 'target.mixesRoot' 'C:\SAM\Mixes')
+    $linksDir = Get-PalLinksDir $Cfg
+    $days = @(Get-ConfigValue $Cfg 'days' (New-DefaultDays))
+    foreach ($show in $Shows) {
+        $dayCfg = @($days | Where-Object { [int]$_.day -eq [int]$show.Day }) | Select-Object -First 1
+        if ($null -eq $dayCfg) { continue }
+        $candidates = @($Episodes | Where-Object { Test-EpisodeMatchesShow $_.Title $show $UniqueShows })
+        if ($candidates.Count -eq 0) { continue }
+        $newest = @((Get-NewestFirst $candidates) | Select-Object -First 1)[0]
+        $dayFolder = Resolve-DayFolder -MixesRoot $mixesRoot -DayCfg $dayCfg
+        $dayName = [System.IO.Path]::GetFileName($dayFolder)
+        $linkName = Get-PalLinkName $show
+        [void]$entries.Add([pscustomobject]@{
+            Day        = [int]$show.Day
+            Time       = [string]$show.Time
+            DayFolder  = $dayName
+            ShowName   = (([string]$show.Author).Trim() + ' - ' + ([string]$show.Title).Trim()).Trim(' ', '-')
+            LinkPath   = [System.IO.Path]::Combine([System.IO.Path]::Combine($linksDir, $dayName), $linkName)
+            TargetPath = [System.IO.Path]::Combine($dayFolder, $newest.Name)
+        })
+    }
+    return $entries
+}
+
+# Creates/refreshes the stable links (hardlinks, copied when a hardlink is not possible) and
+# removes links of shows that left the schedule.
+function Update-PalAliases {
+    param($Cfg, $Entries, [switch]$DryRun)
+
+    $result = [pscustomobject]@{ Created = 0; Updated = 0; Existing = 0; Removed = 0; Errors = 0 }
+    if (-not [bool](Get-ConfigValue $Cfg 'pal.enabled' $true)) { return $result }
+    $linksDir = Get-PalLinksDir $Cfg
+    $wanted = @{}   # full link path (lower case) -> true
+
+    foreach ($entry in $Entries) {
+        if ($script:Control.CancelRequested) { break }
+        $target = [string]$entry.TargetPath
+        $linkPath = [string]$entry.LinkPath
+        if (-not (Test-PathSafe $target)) { continue }   # episode is not on the PC yet
+        $wanted[$linkPath.ToLowerInvariant()] = $true
+        $needLink = $true
+        $hadOld = Test-PathSafe $linkPath
+        if ($hadOld) {
+            try {
+                $linkInfo = Get-Item -LiteralPath $linkPath
+                $targetInfo = Get-Item -LiteralPath $target
+                if ([int64]$linkInfo.Length -eq [int64]$targetInfo.Length) { $needLink = $false }
+            } catch { }
+        }
+        if (-not $needLink) {
+            $result.Existing++
+            continue
+        }
+        if ($DryRun) {
+            if ($hadOld) { $result.Updated++ } else { $result.Created++ }
+            continue
+        }
+        try {
+            $dir = Split-Path -Parent $linkPath
+            if ($dir -and -not (Test-PathSafe $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            if ($hadOld) { Remove-Item -LiteralPath $linkPath -Force }
+            $linked = $false
+            try {
+                New-Item -ItemType HardLink -Path $linkPath -Target $target -Force -ErrorAction Stop | Out-Null
+                $linked = $true
+            } catch { $linked = $false }
+            if (-not $linked) { Copy-Item -LiteralPath $target -Destination $linkPath -Force }
+            if ($hadOld) { $result.Updated++ } else { $result.Created++ }
+        } catch {
+            $result.Errors++
+            Write-Log ('PAL: не удалось создать ссылку ' + $linkPath + ': ' + $_.Exception.Message) 'ERROR'
+        }
+    }
+
+    # Remove links of shows that left the schedule.
+    if (Test-PathSafe $linksDir) {
+        $existing = @()
+        try { $existing = @(Get-ChildItem -LiteralPath $linksDir -Recurse -File -Filter '*.mp3' -ErrorAction SilentlyContinue) } catch { $existing = @() }
+        foreach ($file in $existing) {
+            if ($wanted.ContainsKey($file.FullName.ToLowerInvariant())) { continue }
+            if ($DryRun) { $result.Removed++; continue }
+            try {
+                Remove-Item -LiteralPath $file.FullName -Force
+                $result.Removed++
+            } catch { }
+        }
+    }
+    return $result
+}
+
+# Builds the weekly PAL script and writes it only when its code changed.
+# Returns: 'written' | 'same' | 'dry-run' | 'disabled'.
+function Update-PalScript {
+    param($Cfg, $Entries, [switch]$DryRun)
+
+    if (-not [bool](Get-ConfigValue $Cfg 'pal.enabled' $true)) { return 'disabled' }
+    $palFile = Get-PalFilePath $Cfg
+    $position = [string](Get-ConfigValue $Cfg 'pal.queuePosition' 'ipTop')
+    if ($position -eq '') { $position = 'ipTop' }
+
+    $groups = @{}   # 'HH:MM' -> list of entries
+    foreach ($entry in $Entries) {
+        $time = ConvertTo-PalTime $entry.Time
+        if ($time -eq '') { continue }
+        if (-not $groups.ContainsKey($time)) { $groups[$time] = New-Object System.Collections.ArrayList }
+        [void]$groups[$time].Add($entry)
+    }
+
+    $code = New-Object System.Collections.ArrayList
+    [void]$code.Add('// LUGA RADIO - mixshow timetable for SAM (generated by MixSync, do not edit)')
+    [void]$code.Add('// Run this script once in SAM (PAL Scripts -> Add -> Run): PAL.Loop keeps it alive.')
+    [void]$code.Add('// At every show time from the site Air Schedule it queues the latest episode (Pal\current links).')
+    [void]$code.Add('')
+    [void]$code.Add('PAL.Loop := True;')
+    [void]$code.Add('')
+    foreach ($time in @($groups.Keys | Sort-Object)) {
+        [void]$code.Add(('// ' + $time))
+        [void]$code.Add(("PAL.WaitForTime(T['{0}:00']);" -f $time))
+        foreach ($entry in @($groups[$time] | Sort-Object Day, ShowName)) {
+            # PAL DayOfWeek: 1 = Sunday, 2 = Monday ... 7 = Saturday; our days: 1 = Monday ... 7 = Sunday.
+            $dow = (($entry.Day % 7) + 1)
+            $path = ([string]$entry.LinkPath).Replace("'", "''")
+            [void]$code.Add(('if DayOfWeek(Now) = {0} then' -f $dow))
+            [void]$code.Add('begin')
+            [void]$code.Add(("  Queue.AddFile('{0}', {1});" -f $path, $position))
+            [void]$code.Add('end;')
+        }
+        [void]$code.Add('')
+    }
+
+    $old = ''
+    if (Test-PathSafe $palFile) {
+        try { $old = [System.IO.File]::ReadAllText($palFile, [System.Text.Encoding]::UTF8) } catch { $old = '' }
+    }
+    $oldBody = (($old -split "`r?`n") | Where-Object { $_ -notlike '// generated:*' }) -join "`n"
+    $newBody = ($code -join "`n")
+    if ($oldBody.TrimEnd() -eq $newBody.TrimEnd()) { return 'same' }
+    if ($DryRun) { return 'dry-run' }
+
+    $dir = Split-Path -Parent $palFile
+    if ($dir -and -not (Test-PathSafe $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $stamp = '// generated: ' + (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + ' by MixSync'
+    $text = $stamp + "`r`n" + (($code -join "`r`n")) + "`r`n"
+    # SAM is an old Delphi application: pure ASCII when possible, ANSI (Windows-1251) otherwise.
+    $ascii = $true
+    foreach ($ch in $text.ToCharArray()) { if ([int]$ch -gt 127) { $ascii = $false; break } }
+    $encoding = [System.Text.Encoding]::Default
+    if ($ascii) { $encoding = [System.Text.Encoding]::ASCII }
+    $temp = $palFile + '.tmp'
+    [System.IO.File]::WriteAllText($temp, $text, $encoding)
+    if (Test-PathSafe $palFile) { Remove-Item -LiteralPath $palFile -Force }
+    Move-Item -LiteralPath $temp -Destination $palFile -Force
+    return 'written'
+}
+
 function Get-WavesDirectory {
     param($Cfg)
     $podcastDir = [string](Get-ConfigValue $Cfg 'source.podcastDir' '')
@@ -1220,9 +1435,10 @@ function Get-LocalGenreFiles {
 # D:\SAM\<genre>, updates the local tracks database and creates/uploads missing track
 # signatures (base/<genre>/Waves/*.png) after checking data/signatures.txt.
 function Invoke-TracksSync {
-    param($Cfg, [switch]$DryRun)
+    param($Cfg, [switch]$DryRun, [switch]$KeepSiteCache)
 
     $script:SiteGenreCache = @{}
+    if (-not $KeepSiteCache) { $script:SiteTextCache = @{} }
 
     $report = [pscustomobject]@{
         Started           = (Get-Date)
@@ -1730,7 +1946,9 @@ function Get-SyncPlan {
 }
 
 function Invoke-MixSync {
-    param($Cfg, [switch]$DryRun)
+    param($Cfg, [switch]$DryRun, [switch]$KeepSiteCache)
+
+    if (-not $KeepSiteCache) { $script:SiteTextCache = @{} }
 
     $report = [pscustomobject]@{
         Started   = (Get-Date)
@@ -1741,6 +1959,9 @@ function Invoke-MixSync {
         Unchanged = 0
         Playlists = 0
         PlaylistsUnchanged = 0
+        PalLinks = 0
+        PalLinksExisting = 0
+        PalScript = ''
         Signatures = 0
         SignatureErrors = 0
         Errors    = 0
@@ -1912,13 +2133,41 @@ function Invoke-MixSync {
         }
     }
 
+    # PAL: stable links to the latest episodes + weekly timetable script for SAM (no SAM Events).
+    if (-not $cancelled -and [bool](Get-ConfigValue $Cfg 'pal.enabled' $true)) {
+        Send-Progress 'stage' 'Миксы: ссылки для SAM PAL и расписание PAL...'
+        $palEntries = Get-PalEntries -Cfg $Cfg -Shows $shows -UniqueShows $uniqueShows -Episodes $episodes
+        $aliasResult = Update-PalAliases -Cfg $Cfg -Entries $palEntries -DryRun:$DryRun
+        $report.PalLinks = $aliasResult.Created + $aliasResult.Updated
+        $report.PalLinksExisting = $aliasResult.Existing
+        $report.Errors += $aliasResult.Errors
+        Write-Log ('PAL: ссылки на актуальные выпуски — создано {0}, обновлено {1}, без изменений {2}, удалено {3}, ошибок {4}' -f `
+            $aliasResult.Created, $aliasResult.Updated, $aliasResult.Existing, $aliasResult.Removed, $aliasResult.Errors)
+        $palState = Update-PalScript -Cfg $Cfg -Entries $palEntries -DryRun:$DryRun
+        $report.PalScript = $palState
+        $palPath = Get-PalFilePath $Cfg
+        if ($palState -eq 'written') {
+            Write-Log ('PAL: расписание обновлено: {0} (позиций {1})' -f $palPath, $palEntries.Count)
+            [void]$report.Rows.Add([pscustomobject]@{ Day = 'PAL'; Time = ''; Show = ''; Episode = [System.IO.Path]::GetFileName($palPath); Duration = ''; Status = 'расписание обновлено' })
+        } elseif ($palState -eq 'same') {
+            Write-Log ('PAL: расписание без изменений: ' + $palPath)
+            [void]$report.Rows.Add([pscustomobject]@{ Day = 'PAL'; Time = ''; Show = ''; Episode = [System.IO.Path]::GetFileName($palPath); Duration = ''; Status = 'без изменений' })
+        } elseif ($palState -eq 'dry-run') {
+            Write-Log ('PAL: расписание нужно обновить (предпросмотр): ' + $palPath)
+            [void]$report.Rows.Add([pscustomobject]@{ Day = 'PAL'; Time = ''; Show = ''; Episode = [System.IO.Path]::GetFileName($palPath); Duration = ''; Status = 'будет обновлено' })
+        }
+    }
+
     $report.Finished = Get-Date
     $report.Cancelled = $cancelled
     $mode = ''
     if ($DryRun) { $mode = ' (предпросмотр)' }
     if ($cancelled) { $mode += ' — ОТМЕНЕНО пользователем' }
-    $report.Summary = ('Скачано с сервера: {0}, уже было на ПК: {1}, удалено старых: {2}, плейлистов обновлено: {3} (без изменений: {4}), сигнатур создано: {5}, ошибок: {6}{7}' -f `
-        $report.Copied, $report.Unchanged, $report.Removed, $report.Playlists, $report.PlaylistsUnchanged, $report.Signatures, $report.Errors, $mode)
+    $palNote = ''
+    if ($report.PalScript -eq 'written') { $palNote = ', PAL-скрипт обновлён' }
+    elseif ($report.PalScript -eq 'same') { $palNote = ', PAL-скрипт без изменений' }
+    $report.Summary = ('Скачано с сервера: {0}, уже было на ПК: {1}, удалено старых: {2}, плейлистов обновлено: {3} (без изменений: {4}), сигнатур создано: {5}, ошибок: {6}{7}{8}' -f `
+        $report.Copied, $report.Unchanged, $report.Removed, $report.Playlists, $report.PlaylistsUnchanged, $report.Signatures, $report.Errors, $mode, $palNote)
     Send-Progress 'stage' $report.Summary
     Write-Log $report.Summary
     return $report
@@ -1950,7 +2199,7 @@ function Invoke-SyncSafe {
         if (-not $TracksOnly) {
             $mixWatch = [System.Diagnostics.Stopwatch]::StartNew()
             try {
-                $mix = Invoke-MixSync -Cfg $Cfg -DryRun:$DryRun
+                $mix = Invoke-MixSync -Cfg $Cfg -DryRun:$DryRun -KeepSiteCache
                 $combined.Mix = $mix
                 foreach ($row in $mix.Rows) { [void]$combined.Rows.Add($row) }
                 if ($mix.Cancelled) { $combined.Cancelled = $true }
@@ -1965,7 +2214,7 @@ function Invoke-SyncSafe {
         if (-not $MixesOnly -and -not $combined.Cancelled) {
             $tracksWatch = [System.Diagnostics.Stopwatch]::StartNew()
             try {
-                $tracks = Invoke-TracksSync -Cfg $Cfg -DryRun:$DryRun
+                $tracks = Invoke-TracksSync -Cfg $Cfg -DryRun:$DryRun -KeepSiteCache
                 $combined.Tracks = $tracks
                 foreach ($row in $tracks.Rows) { [void]$combined.Rows.Add($row) }
                 if ($tracks.Cancelled) { $combined.Cancelled = $true }
