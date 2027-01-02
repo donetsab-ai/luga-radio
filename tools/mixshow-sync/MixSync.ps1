@@ -2264,22 +2264,59 @@ function Get-ScriptCommandLine {
     return $cmd
 }
 
-# Registers/updates the Windows Task Scheduler job: every day at 18:00, one headless pass.
+# schtasks wrapper: never throws (a missing task writes to stderr, which is an error with
+# $ErrorActionPreference = 'Stop'); returns ExitCode and Output.
+function Invoke-Schtasks {
+    param([string[]]$Arguments)
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $code = -1
+    $output = @()
+    try {
+        $output = & schtasks.exe @Arguments 2>&1
+        $code = $LASTEXITCODE
+    } catch {
+        $output = @($_.Exception.Message)
+        $code = -1
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    return [pscustomobject]@{ ExitCode = $code; Output = (($output | Out-String).Trim()) }
+}
+
+# Registers/updates the Windows Task Scheduler job: every day at $TimeText, one headless pass.
 function Register-DailyTask {
     param([string]$TimeText)
     $taskName = 'LugaRadioMixSync'
     $command = Get-ScriptCommandLine '-RunOnce'
     # schtasks strips plain quotes, so they are passed escaped (\"...\") to keep paths with spaces working.
     $escaped = $command.Replace('"', '\"')
-    $output = & schtasks.exe /Create /TN $taskName /TR $escaped /SC DAILY /ST $TimeText /F 2>&1
-    $ok = ($LASTEXITCODE -eq 0)
-    return [pscustomobject]@{ Ok = $ok; Output = (($output | Out-String).Trim()); Command = $command }
+    $run = Invoke-Schtasks @('/Create', '/TN', $taskName, '/TR', $escaped, '/SC', 'DAILY', '/ST', $TimeText, '/F')
+    return [pscustomobject]@{ Ok = ($run.ExitCode -eq 0); Output = $run.Output; Command = $command }
 }
 
 function Test-DailyTask {
     param()
-    $output = & schtasks.exe /Query /TN 'LugaRadioMixSync' 2>&1
-    return ($LASTEXITCODE -eq 0)
+    $run = Invoke-Schtasks @('/Query', '/TN', 'LugaRadioMixSync')
+    return ($run.ExitCode -eq 0)
+}
+
+# Start time ("HH:MM") of the existing Task Scheduler job, '' when it is missing or unreadable.
+function Get-DailyTaskTime {
+    param()
+    $run = Invoke-Schtasks @('/Query', '/TN', 'LugaRadioMixSync', '/XML')
+    if ($run.ExitCode -ne 0) { return '' }
+    if ($run.Output -match 'T(\d{2}:\d{2}):\d{2}(?:\.\d+)?</StartBoundary>') { return $Matches[1] }
+    return ''
+}
+
+# True when the Task Scheduler job points to another copy of the script (the folder was moved).
+function Test-DailyTaskStale {
+    param()
+    $run = Invoke-Schtasks @('/Query', '/TN', 'LugaRadioMixSync', '/XML')
+    if ($run.ExitCode -ne 0) { return $false }
+    $escapedPath = $PSCommandPath.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;')
+    return ($run.Output.IndexOf($escapedPath, [System.StringComparison]::OrdinalIgnoreCase) -lt 0)
 }
 
 # Windows autostart (logon): HKCU\...\Run value "LugaRadioMixSync" starts this window
@@ -2445,7 +2482,7 @@ function Show-Gui {
     $buttons.Controls.Add($btnM3u)
 
     $btnTask = New-Object System.Windows.Forms.Button
-    $btnTask.Text = 'Задание 18:00'
+    $btnTask.Text = 'Задание ' + $dailyTime
     $btnTask.Width = 120
     $btnTask.Height = 30
     $btnTask.Margin = New-Object System.Windows.Forms.Padding(3, 3, 3, 3)
@@ -2460,6 +2497,8 @@ function Show-Gui {
 
     $toolTip = New-Object System.Windows.Forms.ToolTip
     $toolTip.SetToolTip($btnAuto, "Запускать это окно при входе в Windows (ветка HKCU\Software\Microsoft\Windows\CurrentVersion\Run, имя LugaRadioMixSync).`nПовторное нажатие убирает окно из автозагрузки.")
+    $toolTip.SetToolTip($btnTask, 'Создать или обновить задание Планировщика Windows: ежедневно в ' + $dailyTime +
+        " (значение dailyTime из mixsync.config.json).`nЕсли задание уже было на другом времени, оно будет заменено.")
 
     $listView = New-Object System.Windows.Forms.ListView
     $listView.Dock = 'Fill'
@@ -2675,9 +2714,12 @@ function Show-Gui {
 
     $btnTask.Add_Click({
         try {
+            $oldTaskTime = Get-DailyTaskTime
             $result = Register-DailyTask -TimeText $dailyTime
             if ($result.Ok) {
-                Append-UiLog ('Задание Планировщика "LugaRadioMixSync" создано: ежедневно в ' + $dailyTime + ', запуск без окна (-RunOnce)')
+                $replaced = ''
+                if ($oldTaskTime -ne '' -and $oldTaskTime -ne $dailyTime) { $replaced = ' (было ' + $oldTaskTime + ')' }
+                Append-UiLog ('Задание Планировщика "LugaRadioMixSync" создано: ежедневно в ' + $dailyTime + $replaced + ', запуск без окна (-RunOnce)')
                 [System.Windows.Forms.MessageBox]::Show('Задание создано: каждый день в ' + $dailyTime + '.' + [Environment]::NewLine +
                     'Окно программы можно закрыть — Windows будет запускать синхронизацию сам.',
                     'Планировщик Windows', 'OK', 'Information') | Out-Null
@@ -2724,6 +2766,17 @@ function Show-Gui {
         $btnAuto.Text = 'Убрать из автозагрузки'
     } else {
         $btnAuto.Text = 'В автозагрузку Windows'
+    }
+
+    if (Test-DailyTask) {
+        $taskTime = Get-DailyTaskTime
+        if ($taskTime -ne '' -and $taskTime -ne $dailyTime) {
+            Append-UiLog ('Внимание: задание Планировщика «LugaRadioMixSync» стоит на ' + $taskTime + ', а в настройках dailyTime = ' + $dailyTime + ' — нажмите кнопку «Задание ' + $dailyTime + '», чтобы обновить.')
+        } elseif (Test-DailyTaskStale) {
+            Append-UiLog ('Внимание: задание Планировщика указывает на старый путь программы — нажмите кнопку «Задание ' + $dailyTime + '», чтобы обновить.')
+        } else {
+            Append-UiLog ('Задание Планировщика «LugaRadioMixSync»: ежедневно в ' + $taskTime)
+        }
     }
 
     Append-UiLog ('Папка миксов: ' + $mixesRoot)
