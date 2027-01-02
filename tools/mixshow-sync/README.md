@@ -144,29 +144,40 @@ WinGet-ссылка и `PATH`.
 1. **Стабильные ссылки** — `C:\SAM\Mixes\Pal\current\<NN Day>\<Автор - Шоу>.mp3`
    (жёсткие ссылки на самый свежий выпуск шоу из папки дня). Имя ссылки не меняется, когда
    выходит новый выпуск: MixSync при каждом проходе переводит её на свежий файл.
-2. **PAL-скрипт расписания** — `C:\SAM\Mixes\Pal\mixsync-schedule.pal`:
+2. **PAL-скрипт расписания** — `C:\SAM\Mixes\Pal\mixsync-schedule.pal`.
+
+Миксы имеют разную длину (не «ровно 2 часа»), поэтому по умолчанию (`"mode": "block"`) скрипт
+запускает **весь блок миксов дня** в самое раннее время этого дня, а дальше миксы идут подряд
+по порядку расписания:
 
 ```pascal
 PAL.Loop := True;
 
-// 20:00
+// Monday - day block from 21:00 (shows: 21:00, 22:00)
+PAL.WaitForTime(T['21:00:00']);
+if DayOfWeek(Now) = 2 then
+begin
+  Queue.AddFile('C:\SAM\Mixes\Pal\current\01 Monday\Martin Garrix - The Martin Garrix Show.mp3', ipTop);
+  Queue.AddFile('C:\SAM\Mixes\Pal\current\01 Monday\Ferry Corsten - Resonation Radio.mp3', ipTop);
+end;
+
+// Saturday - day block from 20:00 (shows: 20:00)
 PAL.WaitForTime(T['20:00:00']);
 if DayOfWeek(Now) = 7 then
 begin
   Queue.AddFile('C:\SAM\Mixes\Pal\current\06 Saturday\Maxim Kovalskiy - Evolution of Emotions.mp3', ipTop);
 end;
-
-// 21:00
-PAL.WaitForTime(T['21:00:00']);
-if DayOfWeek(Now) = 2 then
-begin
-  Queue.AddFile('C:\SAM\Mixes\Pal\current\01 Monday\Ferry Corsten - Resonation Radio.mp3', ipTop);
-end;
 ```
 
-`DayOfWeek` в PAL: 1 = воскресенье, 2 = понедельник … 7 = суббота (MixSync сам пересчитывает
-день недели из расписания сайта). Время берётся из Air Schedule (`data/air_base.txt`), в
-начале файла — строка `// generated: …` (она не считается изменением).
+`Queue.AddFile(..., ipTop)` вставляет файл сразу после текущего трека, поэтому внутри блока
+строки идут в обратном порядке (чтобы в эфире микс 21:00 шёл первым, затем 22:00); при
+`"queuePosition": "ipBottom"` порядок строк прямой. Время старта блока — самое раннее время
+шоу этого дня из Air Schedule (`data/air_base.txt`), `DayOfWeek` в PAL: 1 = воскресенье,
+2 = понедельник … 7 = суббота. В начале файла — строка `// generated: …` (не считается
+изменением).
+
+Если нужно старое поведение — каждый микс ровно в своё время (`PAL.WaitForTime` на каждое
+шоу) — поставьте `"pal": { "mode": "shows" }`.
 
 **Как включить в SAM (один раз):**
 
@@ -180,8 +191,8 @@ end;
 
 - новый выпуск шоу → MixSync (18:00) кладёт его в папку дня и обновляет ссылку в `Pal\current` —
   PAL-скрипт менять не нужно, в эфир пойдёт свежий выпуск;
-- в наступившее время шоу скрипт ставит микс в очередь SAM (`Queue.AddFile(..., ipTop)` —
-  микс начнётся сразу после текущего трека);
+- в наступившее время старта блока скрипт ставит все миксы дня в очередь SAM
+  (`Queue.AddFile(..., ipTop)` — они начнутся сразу после текущего трека и пойдут подряд);
 - если в расписании поменяли время, добавили или убрали шоу — MixSync перезапишет `.pal`
   (в журнале «PAL: расписание обновлено»), после чего скрипт в SAM нужно перезапустить
   (Stop → Run), чтобы применился новый тайминг; ссылка снятого шоу удаляется.
@@ -191,6 +202,7 @@ end;
 | Ключ | По умолчанию | Описание |
 |---|---|---|
 | `pal.enabled` | `true` | создавать ссылки `Pal\current` и PAL-скрипт расписания |
+| `pal.mode` | `block` | `block` — в первое время дня ставить весь блок миксов дня подряд; `shows` — каждый микс в своё время |
 | `pal.file` | `""` | путь к `.pal` (по умолчанию `C:\SAM\Mixes\Pal\mixsync-schedule.pal`) |
 | `pal.linksDir` | `""` | папка стабильных ссылок (по умолчанию `C:\SAM\Mixes\Pal\current`) |
 | `pal.queuePosition` | `ipTop` | позиция в очереди SAM: `ipTop` — сразу после текущего трека, `ipBottom` — в конец |
