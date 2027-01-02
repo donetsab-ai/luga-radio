@@ -150,6 +150,13 @@ SAM читает `.pal` только при запуске скрипта; пе�
 `C:\SAM\Mixes\Pal\mixsync-schedule.pal` (генерируется один раз):
 
 ```pascal
+var SL : TStringList;
+var idx : Integer;
+var line : String;
+var dow : String;
+var hm : String;
+var cueFile : String;
+
 PAL.Loop := True;
 cueFile := 'C:\SAM\Mixes\Pal\cue.txt';
 dow := IntToStr(DayOfWeek(Now));
@@ -158,17 +165,24 @@ if FileExists(cueFile) then
 begin
   SL := TStringList.Create;
   SL.LoadFromFile(cueFile);
-  for i := 0 to SL.Count - 1 do
+  for idx := 0 to SL.Count - 1 do
   begin
-    line := SL.Strings[i];
-    if (Length(line) > 9) and (line[1] <> '#') then
+    line := SL.Strings[idx];
+    if (Length(line) > 9) and (Copy(line, 1, 1) <> '#') then
       if (Copy(line, 1, 1) = dow) and (Copy(line, 3, 5) = hm) then
+      begin
         Queue.AddList(Copy(line, 9, Length(line)), ipTop);
+        ActivePlayer.FadeToNext;
+      end;
   end;
   SL.Free;
 end;
 PAL.WaitForTime('+00:01:00');
 ```
+
+`ActivePlayer.FadeToNext;` сразу переключает эфир на поставленный блок (не ждём конца текущего
+трека). Если нужно, чтобы блок начинался после текущего трека — `"pal": { "fadeToNext": false }`.
+Переменные объявлены каждая со своим `var` — так требует компилятор PAL в SAM.
 
 Раз в минуту он читает `C:\SAM\Mixes\Pal\cue.txt` — его MixSync переписывает сам (только если
 расписание изменилось):
@@ -201,8 +215,12 @@ if DayOfWeek(Now) = 2 then
 begin
   Queue.AddFile('C:\SAM\Mixes\Pal\current\01 Monday\Martin Garrix - The Martin Garrix Show.mp3', ipTop);
   Queue.AddFile('C:\SAM\Mixes\Pal\current\01 Monday\Ferry Corsten - Resonation Radio.mp3', ipTop);
+  ActivePlayer.FadeToNext;
 end;
 ```
+
+`ActivePlayer.FadeToNext;` сразу переключает эфир на блок после его постановки в очередь;
+отключить — `"pal": { "fadeToNext": false }`.
 
 `Queue.AddFile(..., ipTop)` вставляет файл сразу после текущего трека, поэтому внутри блока
 строки идут в обратном порядке (в эфире микс 21:00 идёт первым, затем 22:00); при
@@ -225,8 +243,8 @@ end;
 **Что дальше происходит само (режим `runner`):**
 
 - в наступившее время (с точностью до минуты) скрипт ставит в очередь дневной плейлист
-  `Pal\m3u\NN<day>.m3u` (`Queue.AddList` → `ipTop`, миксы начнутся сразу после текущего трека
-  и пойдут подряд);
+  `Pal\m3u\NN<day>.m3u` (`Queue.AddList` → `ipTop`) и сразу переключает эфир на него
+  (`ActivePlayer.FadeToNext`), дальше миксы идут подряд;
 - новый выпуск шоу → MixSync (18:00) обновляет m3u дня; скрипт читает m3u в момент
   срабатывания — в эфир пойдёт свежий выпуск, ничего перезапускать не нужно;
 - поменяли время/состав шоу в расписании → MixSync переписывает `cue.txt` (в журнале
@@ -242,6 +260,7 @@ end;
 | `pal.file` | `""` | путь к `.pal` (по умолчанию `C:\SAM\Mixes\Pal\mixsync-schedule.pal`) |
 | `pal.linksDir` | `""` | папка стабильных ссылок для `block`/`shows` (по умолчанию `C:\SAM\Mixes\Pal\current`) |
 | `pal.queuePosition` | `ipTop` | позиция в очереди SAM: `ipTop` — сразу после текущего трека, `ipBottom` — в конец |
+| `pal.fadeToNext` | `true` | после постановки блока в очередь сразу переключать эфир на него (`ActivePlayer.FadeToNext`); `false` — блок заиграет после текущего трека |
 
 Ограничение: расписание играется по дням недели **без учёта 4-недельной ротации**
 (`w1..w4` в расписании): шоу, у которого активна хотя бы одна неделя, попадает в расписание.

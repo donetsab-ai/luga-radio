@@ -17,7 +17,8 @@
                 "mode":  "runner",
                 "file":  "C:\\SAM\\Mixes\\Pal\\mixsync-schedule.pal",
                 "linksDir":  "C:\\SAM\\Mixes\\Pal\\current",
-                "queuePosition":  "ipTop"
+                "queuePosition":  "ipTop",
+                "fadeToNext":  true
             },
     "tracks":  {
                    "enabled":  true,
